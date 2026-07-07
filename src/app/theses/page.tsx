@@ -1,0 +1,512 @@
+"use client";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Crosshair, Pencil, Plus, Trash2 } from "lucide-react";
+import { Badge, Button, Card, CardHeader, EmptyState, Input, Label, Spinner, cn } from "@/components/ui";
+import { ScanButton } from "@/components/scan-button";
+import { INDUSTRY_PACKS } from "@/lib/nace";
+import { countryFlag, formatMoney } from "@/lib/format";
+import type { ThesisPayload } from "@/lib/thesis-payload";
+
+interface ThesisRow {
+  id: number;
+  name: string;
+  description: string | null;
+  countriesJson: string;
+  naceCodesJson: string;
+  keywordsJson: string;
+  employeesMin: number | null;
+  employeesMax: number | null;
+  profitMinEur: number | null;
+  profitMaxEur: number | null;
+  minCompanyAgeYears: number | null;
+  ownerAgeMin: number | null;
+  maxMultiple: number | null;
+  weightsJson: string;
+  active: boolean;
+}
+
+const COUNTRIES = [
+  { code: "NO", note: "full data: officers + accounts" },
+  { code: "FR", note: "full data: officers + accounts" },
+  { code: "DE", note: "identity + ownership via GLEIF" },
+  { code: "CH", note: "identity + ownership via GLEIF" },
+  { code: "AT", note: "identity + ownership via GLEIF" },
+  { code: "DK", note: "lookups via CVR" },
+];
+
+interface FormState {
+  name: string;
+  description: string;
+  countries: string[];
+  packs: string[];
+  naceExtra: string;
+  keywordsExtra: string;
+  employeesMin: string;
+  employeesMax: string;
+  profitMin: string;
+  profitMax: string;
+  minAge: string;
+  ownerAge: string;
+  maxMultiple: string;
+  wFit: number;
+  wSell: number;
+  wConf: number;
+}
+
+const EMPTY_FORM: FormState = {
+  name: "",
+  description: "",
+  countries: ["NO", "FR", "DE"],
+  packs: [],
+  naceExtra: "",
+  keywordsExtra: "",
+  employeesMin: "10",
+  employeesMax: "250",
+  profitMin: "0.3",
+  profitMax: "10",
+  minAge: "10",
+  ownerAge: "55",
+  maxMultiple: "5",
+  wFit: 45,
+  wSell: 35,
+  wConf: 20,
+};
+
+function rowToForm(t: ThesisRow): FormState {
+  const nace = JSON.parse(t.naceCodesJson) as string[];
+  const keywords = JSON.parse(t.keywordsJson) as string[];
+  const packs = INDUSTRY_PACKS.filter((p) => p.naceCodes.every((c) => nace.includes(c))).map((p) => p.id);
+  const packNace = new Set(INDUSTRY_PACKS.filter((p) => packs.includes(p.id)).flatMap((p) => p.naceCodes));
+  const packKw = new Set(INDUSTRY_PACKS.filter((p) => packs.includes(p.id)).flatMap((p) => p.keywords));
+  const weights = JSON.parse(t.weightsJson) as { fit: number; sellability: number; confidence: number };
+  return {
+    name: t.name,
+    description: t.description ?? "",
+    countries: JSON.parse(t.countriesJson) as string[],
+    packs,
+    naceExtra: nace.filter((c) => !packNace.has(c)).join(", "),
+    keywordsExtra: keywords.filter((k) => !packKw.has(k)).join(", "),
+    employeesMin: t.employeesMin?.toString() ?? "",
+    employeesMax: t.employeesMax?.toString() ?? "",
+    profitMin: t.profitMinEur !== null ? (t.profitMinEur / 1e6).toString() : "",
+    profitMax: t.profitMaxEur !== null ? (t.profitMaxEur / 1e6).toString() : "",
+    minAge: t.minCompanyAgeYears?.toString() ?? "",
+    ownerAge: t.ownerAgeMin?.toString() ?? "",
+    maxMultiple: t.maxMultiple?.toString() ?? "",
+    wFit: Math.round(weights.fit * 100),
+    wSell: Math.round(weights.sellability * 100),
+    wConf: Math.round(weights.confidence * 100),
+  };
+}
+
+function formToPayload(f: FormState): ThesisPayload {
+  const packNace = INDUSTRY_PACKS.filter((p) => f.packs.includes(p.id)).flatMap((p) => p.naceCodes);
+  const packKw = INDUSTRY_PACKS.filter((p) => f.packs.includes(p.id)).flatMap((p) => p.keywords);
+  const extraNace = f.naceExtra.split(",").map((s) => s.trim()).filter(Boolean);
+  const extraKw = f.keywordsExtra.split(",").map((s) => s.trim()).filter(Boolean);
+  const num = (s: string) => (s.trim() === "" ? null : Number(s));
+  const wTotal = f.wFit + f.wSell + f.wConf || 1;
+  return {
+    name: f.name,
+    description: f.description || undefined,
+    countries: f.countries,
+    naceCodes: [...new Set([...packNace, ...extraNace])],
+    keywords: [...new Set([...packKw, ...extraKw])],
+    employeesMin: num(f.employeesMin),
+    employeesMax: num(f.employeesMax),
+    profitMinEur: f.profitMin.trim() === "" ? null : Number(f.profitMin) * 1e6,
+    profitMaxEur: f.profitMax.trim() === "" ? null : Number(f.profitMax) * 1e6,
+    minCompanyAgeYears: num(f.minAge),
+    ownerAgeMin: num(f.ownerAge),
+    maxMultiple: num(f.maxMultiple),
+    weights: { fit: f.wFit / wTotal, sellability: f.wSell / wTotal, confidence: f.wConf / wTotal },
+  };
+}
+
+function ThesesInner() {
+  const params = useSearchParams();
+  const [theses, setTheses] = useState<ThesisRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<number | "new" | null>(() =>
+    params.get("from") ? "new" : null,
+  );
+  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/theses");
+      const data = (await res.json()) as { theses: ThesisRow[] };
+      setTheses(data.theses);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    const from = params.get("from");
+    if (from) {
+      fetch("/api/analyst", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: from }),
+      })
+        .then((r) => r.json())
+        .then(
+          (d: {
+            parsed?: {
+              countries?: string[];
+              naceCodes?: string[];
+              keywords?: string[];
+              profitMinEur?: number;
+              profitMaxEur?: number;
+              employeesMin?: number;
+              employeesMax?: number;
+              ownerAgeMin?: number;
+            };
+          }) => {
+            const p = d.parsed;
+            if (!p) return;
+            setForm((f) => ({
+              ...f,
+              name: from.slice(0, 60),
+              description: `From analyst query: "${from}"`,
+              countries: p.countries?.length ? p.countries : f.countries,
+              naceExtra: (p.naceCodes ?? []).join(", "),
+              keywordsExtra: (p.keywords ?? []).join(", "),
+              profitMin: p.profitMinEur !== undefined ? (p.profitMinEur / 1e6).toString() : f.profitMin,
+              profitMax: p.profitMaxEur !== undefined ? (p.profitMaxEur / 1e6).toString() : f.profitMax,
+              employeesMin: p.employeesMin?.toString() ?? f.employeesMin,
+              employeesMax: p.employeesMax?.toString() ?? f.employeesMax,
+              ownerAge: p.ownerAgeMin?.toString() ?? f.ownerAge,
+            }));
+          },
+        )
+        .catch(() => {});
+    }
+  }, [params]);
+
+  async function save() {
+    if (!form.name.trim()) {
+      setError("Give the buy-box a name");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = formToPayload(form);
+      const res =
+        editing === "new"
+          ? await fetch("/api/theses", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            })
+          : await fetch(`/api/theses/${editing}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Save failed");
+      setEditing(null);
+      setForm(EMPTY_FORM);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(id: number) {
+    await fetch(`/api/theses/${id}`, { method: "DELETE" });
+    await load();
+  }
+
+  async function toggleActive(t: ThesisRow) {
+    await fetch(`/api/theses/${t.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ active: !t.active }),
+    });
+    await load();
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl">
+      <div className="flex items-end justify-between">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight">Buy-Boxes</h1>
+          <p className="mt-0.5 text-sm text-ink-dim">
+            Each buy-box is a reusable acquisition thesis: geography, industry, size, profit band and succession
+            profile. Scans and scores run per buy-box.
+          </p>
+        </div>
+        <Button
+          variant="primary"
+          onClick={() => {
+            setEditing("new");
+            setForm(EMPTY_FORM);
+          }}
+        >
+          <Plus size={14} /> New buy-box
+        </Button>
+      </div>
+
+      {editing !== null ? (
+        <Card className="mt-4">
+          <CardHeader
+            title={editing === "new" ? "New buy-box" : "Edit buy-box"}
+            subtitle="Everything is optional except the name — looser boxes cast wider nets"
+          />
+          <div className="grid gap-4 p-4 md:grid-cols-2">
+            <div className="md:col-span-2">
+              <Label>Name</Label>
+              <Input
+                value={form.name}
+                placeholder='e.g. "DACH industrial services, €1–5M profit, owner 60+"'
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+              />
+            </div>
+            <div className="md:col-span-2">
+              <Label>Description</Label>
+              <Input
+                value={form.description}
+                placeholder="Optional note about the thesis"
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <Label>Countries (live registry coverage)</Label>
+              <div className="flex flex-wrap gap-2">
+                {COUNTRIES.map((c) => {
+                  const on = form.countries.includes(c.code);
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      title={c.note}
+                      onClick={() =>
+                        setForm({
+                          ...form,
+                          countries: on
+                            ? form.countries.filter((x) => x !== c.code)
+                            : [...form.countries, c.code],
+                        })
+                      }
+                      className={cn(
+                        "rounded-lg border px-3 py-1.5 text-sm transition-colors",
+                        on
+                          ? "border-accent/40 bg-accent/10 text-accent"
+                          : "border-edge2 text-ink-dim hover:border-white/25",
+                      )}
+                    >
+                      {countryFlag(c.code)} {c.code}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="md:col-span-2">
+              <Label>Industry packs</Label>
+              <div className="flex flex-wrap gap-2">
+                {INDUSTRY_PACKS.map((p) => {
+                  const on = form.packs.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      title={`NACE ${p.naceCodes.join(", ")}`}
+                      onClick={() =>
+                        setForm({
+                          ...form,
+                          packs: on ? form.packs.filter((x) => x !== p.id) : [...form.packs, p.id],
+                        })
+                      }
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1 text-xs transition-colors",
+                        on
+                          ? "border-sky2/40 bg-sky2/10 text-sky2"
+                          : "border-edge2 text-ink-dim hover:border-white/25",
+                      )}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <Label>Extra NACE prefixes (comma-separated)</Label>
+              <Input
+                value={form.naceExtra}
+                placeholder="43.22, 25.6"
+                onChange={(e) => setForm({ ...form, naceExtra: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Extra keywords (comma-separated)</Label>
+              <Input
+                value={form.keywordsExtra}
+                placeholder="heizung, plomberie, machining"
+                onChange={(e) => setForm({ ...form, keywordsExtra: e.target.value })}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Employees min</Label>
+                <Input type="number" value={form.employeesMin} onChange={(e) => setForm({ ...form, employeesMin: e.target.value })} />
+              </div>
+              <div>
+                <Label>Employees max</Label>
+                <Input type="number" value={form.employeesMax} onChange={(e) => setForm({ ...form, employeesMax: e.target.value })} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Profit min (€M)</Label>
+                <Input type="number" step="0.1" value={form.profitMin} onChange={(e) => setForm({ ...form, profitMin: e.target.value })} />
+              </div>
+              <div>
+                <Label>Profit max (€M)</Label>
+                <Input type="number" step="0.1" value={form.profitMax} onChange={(e) => setForm({ ...form, profitMax: e.target.value })} />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label>Min company age</Label>
+                <Input type="number" value={form.minAge} onChange={(e) => setForm({ ...form, minAge: e.target.value })} />
+              </div>
+              <div>
+                <Label>Owner age ≥</Label>
+                <Input type="number" value={form.ownerAge} onChange={(e) => setForm({ ...form, ownerAge: e.target.value })} />
+              </div>
+              <div>
+                <Label>Max multiple ×</Label>
+                <Input type="number" step="0.5" value={form.maxMultiple} onChange={(e) => setForm({ ...form, maxMultiple: e.target.value })} />
+              </div>
+            </div>
+
+            <div>
+              <Label>
+                Score weights — fit {form.wFit} / sellability {form.wSell} / confidence {form.wConf}
+              </Label>
+              <div className="flex flex-col gap-1.5">
+                <input type="range" min={0} max={100} value={form.wFit} onChange={(e) => setForm({ ...form, wFit: Number(e.target.value) })} className="accent-emerald-400" />
+                <input type="range" min={0} max={100} value={form.wSell} onChange={(e) => setForm({ ...form, wSell: Number(e.target.value) })} className="accent-amber-400" />
+                <input type="range" min={0} max={100} value={form.wConf} onChange={(e) => setForm({ ...form, wConf: Number(e.target.value) })} className="accent-sky-400" />
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 border-t border-edge px-4 py-3">
+            <Button variant="primary" onClick={save} disabled={saving}>
+              {saving ? <Spinner className="size-3.5" /> : null}
+              {editing === "new" ? "Create buy-box" : "Save changes"}
+            </Button>
+            <Button variant="ghost" onClick={() => setEditing(null)}>
+              Cancel
+            </Button>
+            {error ? <span className="text-xs text-rose2">{error}</span> : null}
+          </div>
+        </Card>
+      ) : null}
+
+      <div className="mt-4 flex flex-col gap-3">
+        {loading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-sm text-ink-dim">
+            <Spinner /> Loading…
+          </div>
+        ) : theses.length === 0 && editing === null ? (
+          <EmptyState
+            icon={<Crosshair size={28} />}
+            title="No buy-boxes yet"
+            body="A buy-box captures what you want to acquire. Create one and scan the live registries."
+            action={
+              <Button variant="primary" onClick={() => setEditing("new")}>
+                <Plus size={14} /> New buy-box
+              </Button>
+            }
+          />
+        ) : (
+          theses.map((t) => {
+            const countries = JSON.parse(t.countriesJson) as string[];
+            const nace = JSON.parse(t.naceCodesJson) as string[];
+            return (
+              <Card key={t.id} className={cn("p-4", !t.active && "opacity-55")}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold">{t.name}</span>
+                      {!t.active ? <Badge tone="neutral">paused</Badge> : null}
+                    </div>
+                    {t.description ? (
+                      <div className="mt-0.5 text-xs text-ink-dim">{t.description}</div>
+                    ) : null}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                      <Badge tone="sky">{countries.map(countryFlag).join(" ")}</Badge>
+                      {nace.length > 0 ? <Badge tone="neutral">NACE {nace.slice(0, 4).join(", ")}{nace.length > 4 ? "…" : ""}</Badge> : null}
+                      {t.employeesMin !== null || t.employeesMax !== null ? (
+                        <Badge tone="neutral">
+                          {t.employeesMin ?? 0}–{t.employeesMax ?? "∞"} staff
+                        </Badge>
+                      ) : null}
+                      {t.profitMinEur !== null || t.profitMaxEur !== null ? (
+                        <Badge tone="green">
+                          profit {t.profitMinEur !== null ? formatMoney(t.profitMinEur) : "0"}–
+                          {t.profitMaxEur !== null ? formatMoney(t.profitMaxEur) : "∞"}
+                        </Badge>
+                      ) : null}
+                      {t.ownerAgeMin !== null ? <Badge tone="amber">owner {t.ownerAgeMin}+</Badge> : null}
+                      {t.maxMultiple !== null ? <Badge tone="neutral">≤ {t.maxMultiple}× profit</Badge> : null}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <ScanButton thesisId={t.id} variant="outline" label="Scan" />
+                    <Button
+                      variant="ghost"
+                      className="px-2"
+                      title="Edit"
+                      onClick={() => {
+                        setEditing(t.id);
+                        setForm(rowToForm(t));
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                    >
+                      <Pencil size={14} />
+                    </Button>
+                    <Button variant="ghost" className="px-2" title={t.active ? "Pause" : "Activate"} onClick={() => toggleActive(t)}>
+                      {t.active ? "⏸" : "▶"}
+                    </Button>
+                    <Button variant="ghost" className="px-2 text-rose2" title="Delete" onClick={() => remove(t.id)}>
+                      <Trash2 size={14} />
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function ThesesPage() {
+  return (
+    <Suspense>
+      <ThesesInner />
+    </Suspense>
+  );
+}

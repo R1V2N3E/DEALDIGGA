@@ -1,0 +1,212 @@
+import Link from "next/link";
+import { ArrowRight, Bell, Building2, Crosshair, KanbanSquare } from "lucide-react";
+import { getDb } from "@/db";
+import { dashboardData } from "@/db/queries";
+import { countryFlag, countryName, formatMoney, timeAgo } from "@/lib/format";
+import { Badge, Card, CardHeader, EmptyState, StatCard } from "@/components/ui";
+import { ScorePill } from "@/components/score";
+import { ScanButton } from "@/components/scan-button";
+import { FirstRunSetup } from "@/components/first-run";
+
+export const dynamic = "force-dynamic";
+
+export default function DashboardPage() {
+  const data = dashboardData(getDb());
+  const activeTheses = data.theses.filter((t) => t.active);
+  const maxCountry = Math.max(1, ...data.byCountry.map((c) => c.n));
+
+  return (
+    <div className="mx-auto max-w-6xl">
+      <div className="flex items-end justify-between">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight">Dashboard</h1>
+          <p className="mt-0.5 text-sm text-ink-dim">
+            {data.lastRun
+              ? `Last scan ${timeAgo(data.lastRun.startedAt)} · ${data.lastRun.status}`
+              : "No scans yet — run your first registry scan below."}
+          </p>
+        </div>
+        {activeTheses[0] ? <ScanButton thesisId={activeTheses[0].id} label={`Scan "${activeTheses[0].name}"`} /> : null}
+      </div>
+
+      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label="Target universe"
+          value={data.companyCount}
+          hint="companies from live registries"
+          accent="green"
+        />
+        <StatCard label="Active buy-boxes" value={activeTheses.length} hint={`${data.theses.length} total`} accent="sky" />
+        <StatCard label="Pipeline deals" value={data.pipelineCount} hint="across all stages" accent="gold" />
+        <StatCard label="Unread alerts" value={data.unreadAlerts} hint="watchtower signals" accent="none" />
+      </div>
+
+      {data.companyCount === 0 ? (
+        <div className="mt-6">
+          <FirstRunSetup hasThesis={data.theses.length > 0} firstThesisId={activeTheses[0]?.id} />
+        </div>
+      ) : (
+        <div className="mt-6 grid gap-4 lg:grid-cols-3">
+          <Card className="lg:col-span-2">
+            <CardHeader
+              title="Top targets"
+              subtitle="Highest composite score across your buy-boxes"
+              action={
+                <Link href="/discovery" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                  Open discovery <ArrowRight size={12} />
+                </Link>
+              }
+            />
+            {data.topTargets.length === 0 ? (
+              <div className="p-4">
+                <EmptyState
+                  icon={<Building2 size={28} />}
+                  title="Nothing scored yet"
+                  body="Run a scan from a buy-box to pull live registry data and score it."
+                />
+              </div>
+            ) : (
+              <ul className="divide-y divide-edge">
+                {data.topTargets.map((t) => (
+                  <li key={t.id}>
+                    <Link
+                      href={`/companies/${t.id}`}
+                      className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-panel2/60"
+                    >
+                      <span className="text-base">{countryFlag(t.country)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{t.name}</span>
+                        <span className="block truncate text-xs text-ink-faint">
+                          {[t.industryLabel, t.city].filter(Boolean).join(" · ") || t.registryKey}
+                        </span>
+                      </span>
+                      {t.profitEur !== undefined ? (
+                        <span className="tnum hidden text-xs text-ink-dim sm:block">
+                          {formatMoney(t.profitEur)} profit
+                        </span>
+                      ) : null}
+                      {t.pipelineStage ? <Badge tone="sky">{t.pipelineStage.replace("_", " ")}</Badge> : null}
+                      <ScorePill score={t.score?.composite} />
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <div className="flex flex-col gap-4">
+            <Card>
+              <CardHeader title="Universe by country" subtitle="Live registry coverage" />
+              <div className="flex flex-col gap-2 p-4">
+                {data.byCountry
+                  .sort((a, b) => b.n - a.n)
+                  .map((c) => (
+                    <div key={c.country} className="flex items-center gap-2">
+                      <span className="w-6 text-sm">{countryFlag(c.country)}</span>
+                      <span className="w-24 truncate text-xs text-ink-dim">{countryName(c.country)}</span>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/8">
+                        <div
+                          className="h-full rounded-full bg-sky2/70"
+                          style={{ width: `${(c.n / maxCountry) * 100}%` }}
+                        />
+                      </div>
+                      <span className="tnum w-8 text-right text-xs text-ink-dim">{c.n}</span>
+                    </div>
+                  ))}
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="Watchtower"
+                action={
+                  <Link href="/alerts" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                    All alerts <ArrowRight size={12} />
+                  </Link>
+                }
+              />
+              {data.alerts.length === 0 ? (
+                <div className="px-4 py-6 text-center text-xs text-ink-faint">
+                  <Bell size={16} className="mx-auto mb-1.5" />
+                  Alerts appear after your first scan.
+                </div>
+              ) : (
+                <ul className="divide-y divide-edge">
+                  {data.alerts.slice(0, 5).map((a) => (
+                    <li key={a.id} className="px-4 py-2.5">
+                      <div className="flex items-start gap-2">
+                        <span
+                          className={`mt-1.5 size-1.5 shrink-0 rounded-full ${a.read ? "bg-edge2" : "bg-accent"}`}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium">{a.title}</div>
+                          <div className="text-[11px] text-ink-faint">{timeAgo(a.createdAt)}</div>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          </div>
+        </div>
+      )}
+
+      {activeTheses.length > 0 && data.companyCount > 0 ? (
+        <Card className="mt-4">
+          <CardHeader
+            title="Buy-boxes"
+            subtitle="Each thesis scans its own slice of the registries"
+            action={
+              <Link href="/theses" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                Manage <Crosshair size={12} />
+              </Link>
+            }
+          />
+          <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+            {activeTheses.map((t) => {
+              const countries = JSON.parse(t.countriesJson) as string[];
+              return (
+                <div key={t.id} className="rounded-lg border border-edge bg-panel2/40 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="truncate text-sm font-semibold">{t.name}</div>
+                    <span className="text-xs">{countries.map(countryFlag).join(" ")}</span>
+                  </div>
+                  <div className="mt-1 line-clamp-2 min-h-8 text-xs text-ink-dim">
+                    {t.description || "No description"}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between">
+                    <Link href={`/discovery?thesisId=${t.id}`} className="text-xs text-sky2 hover:underline">
+                      View matches
+                    </Link>
+                    <ScanButton thesisId={t.id} label="Scan" variant="outline" />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      ) : null}
+
+      {data.pipelineCount > 0 ? (
+        <Card className="mt-4">
+          <CardHeader
+            title="Pipeline snapshot"
+            action={
+              <Link href="/pipeline" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                Open board <KanbanSquare size={12} />
+              </Link>
+            }
+          />
+          <div className="flex flex-wrap gap-2 p-4">
+            {Object.entries(data.stageCounts).map(([stage, n]) => (
+              <Badge key={stage} tone={stage === "closed" ? "green" : stage === "passed" ? "rose" : "sky"}>
+                {stage.replace("_", " ")} · {n}
+              </Badge>
+            ))}
+          </div>
+        </Card>
+      ) : null}
+    </div>
+  );
+}

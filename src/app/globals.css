@@ -1,0 +1,135 @@
+@import "tailwindcss";
+
+@theme {
+  --color-app: #0a0e14;
+  --color-panel: #10161f;
+  --color-panel2: #161e29;
+  --color-panel3: #1d2733;
+  --color-edge: rgb(255 255 255 / 0.07);
+  --color-edge2: rgb(255 255 255 / 0.13);
+  --color-ink: #e7edf5;
+  --color-ink-dim: #8b98a9;
+  --color-ink-faint: #5b6878;
+  --color-accent: #34d399;
+  --color-accent-dim: #10b981;
+  --color-gold: #fbbf24;
+  --color-sky2: #38bdf8;
+  --color-rose2: #fb7185;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background:
+    radial-gradient(1200px 500px at 85% -10%, rgb(52 211 153 / 0.06), transparent 60%),
+    radial-gradient(900px 400px at -10% 0%, rgb(56 189 248 / 0.05), transparent 55%),
+    var(--color-app);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: rgb(52 211 153 / 0.25);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.12);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Markdown document styling (dossiers) */
+.doc {
+  line-height: 1.65;
+  font-size: 0.9rem;
+  color: var(--color-ink);
+}
+.doc h1 {
+  font-size: 1.25rem;
+  font-weight: 650;
+  margin: 0 0 0.75rem;
+  letter-spacing: -0.01em;
+}
+.doc h2 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 1.4rem 0 0.5rem;
+  color: var(--color-accent);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.78rem;
+}
+.doc h3 {
+  font-weight: 600;
+  margin: 1rem 0 0.4rem;
+}
+.doc p {
+  margin: 0.5rem 0;
+}
+.doc ul,
+.doc ol {
+  margin: 0.5rem 0 0.5rem 1.25rem;
+  display: grid;
+  gap: 0.3rem;
+}
+.doc ul {
+  list-style: disc;
+}
+.doc ol {
+  list-style: decimal;
+}
+.doc table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+}
+.doc th,
+.doc td {
+  border: 1px solid var(--color-edge2);
+  padding: 0.35rem 0.6rem;
+  text-align: left;
+}
+.doc th {
+  background: var(--color-panel2);
+  font-weight: 600;
+}
+.doc code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: var(--color-panel2);
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+}
+.doc hr {
+  border: 0;
+  border-top: 1px solid var(--color-edge);
+  margin: 1rem 0;
+}
+.doc em {
+  color: var(--color-ink-dim);
+}
+.doc strong {
+  color: #fff;
+}
+.doc a {
+  color: var(--color-sky2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

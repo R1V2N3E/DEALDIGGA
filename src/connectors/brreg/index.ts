@@ -1,0 +1,242 @@
+import type {
+  FinancialYear,
+  NormalizedCompany,
+  Officer,
+  Provenance,
+} from "@/lib/types";
+import type { Connector, ConnectorSearchQuery, ConnectorSearchResult } from "../types";
+import { politeJson, qs } from "../http";
+
+/**
+ * Norway — Brønnøysundregistrene open API. No key, no registration.
+ * Search supports NACE codes and employee ranges; per-company endpoints give
+ * officers (with birth dates) and filed annual accounts.
+ * Docs: https://data.brreg.no/enhetsregisteret/api/dokumentasjon/
+ */
+
+const BASE = "https://data.brreg.no/enhetsregisteret/api";
+const REGNSKAP = "https://data.brreg.no/regnskapsregisteret/regnskap";
+
+interface BrregEnhet {
+  organisasjonsnummer: string;
+  navn: string;
+  organisasjonsform?: { kode?: string; beskrivelse?: string };
+  hjemmeside?: string;
+  epostadresse?: string;
+  telefon?: string;
+  mobil?: string;
+  naeringskode1?: { kode?: string; beskrivelse?: string };
+  antallAnsatte?: number;
+  harRegistrertAntallAnsatte?: boolean;
+  forretningsadresse?: {
+    adresse?: string[];
+    postnummer?: string;
+    poststed?: string;
+    kommune?: string;
+  };
+  stiftelsesdato?: string;
+  registreringsdatoEnhetsregisteret?: string;
+  konkurs?: boolean;
+  underAvvikling?: boolean;
+  erIKonsern?: boolean;
+  vedtektsfestetFormaal?: string[];
+  aktivitet?: string[];
+}
+
+interface BrregSearchResponse {
+  _embedded?: { enheter?: BrregEnhet[] };
+  page?: { totalElements?: number };
+}
+
+function prov(ref: string): Provenance {
+  return { source: "brreg", ref, fetchedAt: new Date().toISOString() };
+}
+
+function normalize(e: BrregEnhet, ref: string): NormalizedCompany {
+  const p = prov(ref);
+  const active = !e.konkurs && !e.underAvvikling;
+  const description = [...(e.aktivitet ?? []), ...(e.vedtektsfestetFormaal ?? [])]
+    .join(" ")
+    .trim();
+  return {
+    registryKey: `NO:${e.organisasjonsnummer}`,
+    country: "NO",
+    name: { value: e.navn, prov: p },
+    registryId: { value: e.organisasjonsnummer, prov: p },
+    legalForm: e.organisasjonsform?.kode ? { value: e.organisasjonsform.kode, prov: p } : undefined,
+    status: { value: active ? "active" : "inactive", prov: p },
+    address: {
+      value: {
+        line: e.forretningsadresse?.adresse?.join(", "),
+        postalCode: e.forretningsadresse?.postnummer,
+        city: e.forretningsadresse?.poststed,
+        region: e.forretningsadresse?.kommune,
+      },
+      prov: p,
+    },
+    industry: e.naeringskode1?.kode
+      ? {
+          value: { code: e.naeringskode1.kode, system: "NACE", label: e.naeringskode1.beskrivelse },
+          prov: p,
+        }
+      : undefined,
+    incorporated: e.stiftelsesdato
+      ? { value: e.stiftelsesdato, prov: p }
+      : e.registreringsdatoEnhetsregisteret
+        ? { value: e.registreringsdatoEnhetsregisteret, prov: p }
+        : undefined,
+    employees:
+      e.harRegistrertAntallAnsatte && typeof e.antallAnsatte === "number"
+        ? { value: { count: e.antallAnsatte }, prov: p }
+        : undefined,
+    website: e.hjemmeside ? { value: e.hjemmeside, prov: p } : undefined,
+    email: e.epostadresse ? { value: e.epostadresse, prov: p } : undefined,
+    phone: e.telefon ?? e.mobil ? { value: (e.telefon ?? e.mobil) as string, prov: p } : undefined,
+    description: description ? { value: description, prov: p } : undefined,
+    ownership:
+      e.erIKonsern !== undefined ? { value: { inGroup: e.erIKonsern }, prov: p } : undefined,
+    registryUrl: `https://virksomhet.brreg.no/nb/oppslag/enheter/${e.organisasjonsnummer}`,
+  };
+}
+
+interface RollerResponse {
+  rollegrupper?: {
+    type?: { kode?: string; beskrivelse?: string };
+    roller?: {
+      type?: { kode?: string; beskrivelse?: string };
+      person?: {
+        fodselsdato?: string;
+        navn?: { fornavn?: string; mellomnavn?: string; etternavn?: string };
+        erDoed?: boolean;
+      };
+      avregistrert?: boolean;
+    }[];
+  }[];
+}
+
+interface RegnskapEntry {
+  regnskapsperiode?: { fraDato?: string; tilDato?: string };
+  valuta?: string;
+  egenkapitalGjeld?: {
+    egenkapital?: { sumEgenkapital?: number };
+    gjeldOversikt?: { sumGjeld?: number };
+    sumEgenkapitalGjeld?: number;
+  };
+  eiendeler?: { sumEiendeler?: number };
+  resultatregnskapResultat?: {
+    aarsresultat?: number;
+    driftsresultat?: {
+      driftsresultat?: number;
+      driftsinntekter?: { sumDriftsinntekter?: number };
+    };
+  };
+}
+
+export const brregConnector: Connector = {
+  id: "brreg",
+  name: "Brønnøysundregistrene (Norway)",
+  description:
+    "Norwegian central business register. Live search by industry and headcount; officers with birth dates and filed annual accounts per company.",
+  searchCountries: ["NO"],
+  capabilities: ["search", "officers", "financials", "employees", "contact"],
+  docsUrl: "https://data.brreg.no/enhetsregisteret/api/dokumentasjon/",
+
+  async health() {
+    const res = await politeJson<BrregSearchResponse>(`${BASE}/enheter?${qs({ size: 1 })}`, {
+      ttlMs: 60_000,
+    });
+    return res.status === 200
+      ? { ok: true, detail: "Enhetsregisteret reachable" }
+      : { ok: false, detail: `HTTP ${res.status}` };
+  },
+
+  async search(query: ConnectorSearchQuery): Promise<ConnectorSearchResult> {
+    const warnings: string[] = [];
+    const out = new Map<string, NormalizedCompany>();
+    // One request per NACE code; if none given, fall back to keyword name search.
+    const naceCodes = query.naceCodes.length > 0 ? query.naceCodes : [undefined];
+    const perRequest = Math.max(5, Math.ceil(query.limit / naceCodes.length));
+
+    for (const code of naceCodes) {
+      if (out.size >= query.limit) break;
+      const params: Record<string, string | number | boolean | undefined> = {
+        size: Math.min(perRequest, 60),
+        konkurs: false,
+        underAvvikling: false,
+        organisasjonsform: "AS",
+        fraAntallAnsatte: query.employeesMin,
+        tilAntallAnsatte: query.employeesMax,
+      };
+      if (code) {
+        params.naeringskode = code;
+      } else if (query.keywords[0]) {
+        params.navn = query.keywords[0];
+      }
+      const url = `${BASE}/enheter?${qs(params)}`;
+      const res = await politeJson<BrregSearchResponse>(url);
+      if (res.status !== 200 || !res.data) {
+        warnings.push(`brreg search ${code ?? "keyword"}: HTTP ${res.status}`);
+        continue;
+      }
+      for (const e of res.data._embedded?.enheter ?? []) {
+        if (out.size >= query.limit) break;
+        const c = normalize(e, url);
+        out.set(c.registryKey, c);
+      }
+    }
+    return { companies: [...out.values()], warnings };
+  },
+
+  async enrich(company: NormalizedCompany): Promise<Partial<NormalizedCompany>> {
+    const orgnr = company.registryId?.value;
+    if (!orgnr) return {};
+    const patch: Partial<NormalizedCompany> = {};
+
+    const rollerUrl = `${BASE}/enheter/${orgnr}/roller`;
+    const roller = await politeJson<RollerResponse>(rollerUrl);
+    if (roller.status === 200 && roller.data?.rollegrupper) {
+      const list: Officer[] = [];
+      for (const group of roller.data.rollegrupper) {
+        for (const r of group.roller ?? []) {
+          if (!r.person?.navn) continue;
+          const name = [r.person.navn.fornavn, r.person.navn.mellomnavn, r.person.navn.etternavn]
+            .filter(Boolean)
+            .join(" ");
+          list.push({
+            name,
+            role: r.type?.beskrivelse ?? group.type?.beskrivelse ?? "Officer",
+            roleCode: r.type?.kode,
+            birthDate: r.person.fodselsdato,
+            active: !r.avregistrert && !r.person.erDoed,
+          });
+        }
+      }
+      if (list.length > 0) patch.officers = { list, prov: prov(rollerUrl) };
+    }
+
+    const regnskapUrl = `${REGNSKAP}/${orgnr}`;
+    const regnskap = await politeJson<RegnskapEntry[]>(regnskapUrl);
+    if (regnskap.status === 200 && Array.isArray(regnskap.data)) {
+      const years: FinancialYear[] = [];
+      for (const entry of regnskap.data) {
+        const to = entry.regnskapsperiode?.tilDato;
+        const year = to ? Number(to.slice(0, 4)) : undefined;
+        if (!year) continue;
+        const rr = entry.resultatregnskapResultat;
+        years.push({
+          year,
+          currency: entry.valuta ?? "NOK",
+          revenue: rr?.driftsresultat?.driftsinntekter?.sumDriftsinntekter,
+          ebit: rr?.driftsresultat?.driftsresultat,
+          netIncome: rr?.aarsresultat,
+          equity: entry.egenkapitalGjeld?.egenkapital?.sumEgenkapital,
+          totalAssets: entry.eiendeler?.sumEiendeler,
+          debt: entry.egenkapitalGjeld?.gjeldOversikt?.sumGjeld,
+        });
+      }
+      if (years.length > 0) patch.financials = { years, prov: prov(regnskapUrl) };
+    }
+
+    return patch;
+  },
+};
