@@ -3,7 +3,7 @@
  * cross-country profit/revenue filters comparable; every converted figure in
  * the UI is marked as approximate. Refresh manually when materially stale.
  */
-const EUR_RATES: Record<string, number> = {
+export const EUR_RATES: Record<string, number> = {
   EUR: 1,
   NOK: 0.085,
   SEK: 0.088,

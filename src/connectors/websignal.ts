@@ -14,6 +14,9 @@ export async function probeWebsite(rawUrl: string): Promise<WebSignal> {
       headers: { Accept: "text/html,*/*" },
       timeoutMs: 12_000,
       ttlMs: 24 * 3600 * 1000,
+      // Registry-supplied URL — full SSRF guard + 2 MB stream cap (charter §5.3).
+      publicWeb: true,
+      maxBodyBytes: 2 * 1024 * 1024,
     });
     if (res.status >= 400) {
       return { url, ok: false, httpStatus: res.status, fetchedAt };

@@ -146,7 +146,7 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
           name: o.name,
           role: o.role,
           roleCode: o.roleCode,
-          birthDate: o.birthDate,
+          birthYear: o.birthYear,
           active: o.active,
           source: src,
           ref: nc.officers.prov.ref,
@@ -159,18 +159,27 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
   if (nc.financials && nc.financials.years.length > 0) {
     const src = nc.financials.prov.source;
     for (const fy of nc.financials.years) {
+      const metrics = {
+        currency: fy.currency,
+        revenue: fy.revenue,
+        ebitda: fy.ebitda,
+        ebit: fy.ebit,
+        netIncome: fy.netIncome,
+        equity: fy.equity,
+        totalAssets: fy.totalAssets,
+        debt: fy.debt,
+        equityRatioPct: fy.equityRatioPct,
+        bfrPctRevenue: fy.bfrPctRevenue,
+        receivableDays: fy.receivableDays,
+        inventoryDays: fy.inventoryDays,
+        payableDays: fy.payableDays,
+        cafPctRevenue: fy.cafPctRevenue,
+      };
       db.insert(schema.financials)
         .values({
           companyId,
           year: fy.year,
-          currency: fy.currency,
-          revenue: fy.revenue,
-          ebitda: fy.ebitda,
-          ebit: fy.ebit,
-          netIncome: fy.netIncome,
-          equity: fy.equity,
-          totalAssets: fy.totalAssets,
-          debt: fy.debt,
+          ...metrics,
           source: src,
           ref: nc.financials.prov.ref,
           fetchedAt: nc.financials.prov.fetchedAt,
@@ -178,14 +187,7 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
         .onConflictDoUpdate({
           target: [schema.financials.companyId, schema.financials.year, schema.financials.source],
           set: {
-            currency: fy.currency,
-            revenue: fy.revenue,
-            ebitda: fy.ebitda,
-            ebit: fy.ebit,
-            netIncome: fy.netIncome,
-            equity: fy.equity,
-            totalAssets: fy.totalAssets,
-            debt: fy.debt,
+            ...metrics,
             ref: nc.financials.prov.ref,
             fetchedAt: nc.financials.prov.fetchedAt,
           },
@@ -195,6 +197,132 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
   }
 
   return { companyId, created, mergedInto };
+}
+
+/**
+ * Persist a website enrichment scan (P1-05): one web_signals row per fact
+ * (upsert on company+key, each row carrying its evidence JSON + fetchedAt)
+ * plus the webscan bookkeeping columns on the company.
+ */
+export function persistWebScan(
+  db: DB,
+  companyId: number,
+  scan: {
+    url: string;
+    ok: boolean;
+    httpStatus?: number;
+    title?: string;
+    copyrightYear?: number;
+    fetchedAt: string;
+    facts: { key: string; value: string; evidence: { url: string; snippet: string }[]; fetchedAt: string }[];
+  },
+  opts: { websiteDiscovered?: boolean } = {},
+): void {
+  // A successful scan of an email-domain-derived site records the URL (with
+  // its own provenance entry) so profiles and later scans can use it.
+  let discovered: { website: string; provJson: string } | undefined;
+  if (opts.websiteDiscovered && scan.ok) {
+    const row = db
+      .select({ provJson: schema.companies.provJson })
+      .from(schema.companies)
+      .where(eq(schema.companies.id, companyId))
+      .get();
+    const prov = row ? safeParse(row.provJson) : {};
+    prov.website = {
+      source: "websignal",
+      ref: scan.url,
+      fetchedAt: scan.fetchedAt,
+      method: "deterministic", // derived from the registry contact e-mail domain
+    };
+    discovered = { website: scan.url, provJson: JSON.stringify(prov) };
+  }
+
+  db.update(schema.companies)
+    .set({
+      webOk: scan.ok,
+      webHttpStatus: scan.httpStatus ?? null,
+      ...(scan.title !== undefined ? { webTitle: scan.title } : {}),
+      ...(scan.copyrightYear !== undefined ? { webCopyrightYear: scan.copyrightYear } : {}),
+      ...(discovered ?? {}),
+      webFetchedAt: scan.fetchedAt,
+      webScannedAt: scan.fetchedAt,
+    })
+    .where(eq(schema.companies.id, companyId))
+    .run();
+
+  for (const fact of scan.facts) {
+    db.insert(schema.webSignals)
+      .values({
+        companyId,
+        key: fact.key,
+        value: fact.value,
+        evidenceJson: JSON.stringify(fact.evidence),
+        fetchedAt: fact.fetchedAt,
+      })
+      .onConflictDoUpdate({
+        target: [schema.webSignals.companyId, schema.webSignals.key],
+        set: {
+          value: fact.value,
+          evidenceJson: JSON.stringify(fact.evidence),
+          fetchedAt: fact.fetchedAt,
+        },
+      })
+      .run();
+  }
+}
+
+/**
+ * Persist a patent scan (P1-06): one patents row per conservatively matched
+ * EP application (upsert on company+application) plus the patentsScannedAt
+ * bookkeeping column. Callers must only pass CONCLUSIVE scans (ok=true) —
+ * a recorded scan with zero rows means observed absence, which the scoring
+ * factor treats as the 20-point floor, not as unknown.
+ */
+export function persistPatentScan(
+  db: DB,
+  companyId: number,
+  scan: {
+    patents: {
+      applicationNumber: string;
+      publicationNumber?: string;
+      filingDate?: string;
+      granted: boolean;
+      title?: string;
+      ipcClass?: string;
+      applicantName: string;
+      applicantCountry?: string;
+      matchMethod: string;
+    }[];
+    ref: string;
+    fetchedAt: string;
+  },
+): void {
+  for (const p of scan.patents) {
+    const metrics = {
+      publicationNumber: p.publicationNumber ?? null,
+      filingDate: p.filingDate ?? null,
+      granted: p.granted,
+      title: p.title ?? null,
+      ipcClass: p.ipcClass ?? null,
+      applicantName: p.applicantName,
+      applicantCountry: p.applicantCountry ?? null,
+      matchMethod: p.matchMethod,
+      source: "epo-lod",
+      ref: scan.ref,
+      fetchedAt: scan.fetchedAt,
+    };
+    db.insert(schema.patents)
+      .values({ companyId, applicationNumber: p.applicationNumber, ...metrics })
+      .onConflictDoUpdate({
+        target: [schema.patents.companyId, schema.patents.applicationNumber],
+        set: metrics,
+      })
+      .run();
+  }
+  db.update(schema.companies)
+    .set({ patentsScannedAt: scan.fetchedAt })
+    .where(eq(schema.companies.id, companyId))
+    .run();
 }
 
 function safeParse(raw: string): Record<string, Provenance> {

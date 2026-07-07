@@ -1,6 +1,6 @@
-import type { NormalizedCompany, ScoreResult } from "@/lib/types";
+import type { DealScoreResult, NormalizedCompany } from "@/lib/types";
 import { latestFinancial, profitEur, revenueEur, estimateFinancials } from "@/scoring";
-import { ageFromBirthDate, countryName, yearsSince } from "@/lib/format";
+import { ageFromBirthYear, countryName, yearsSince } from "@/lib/format";
 import { naceLabel } from "@/lib/nace";
 import { toEur } from "@/lib/fx";
 
@@ -47,7 +47,7 @@ export function extractFacts(nc: NormalizedCompany, now = new Date()): CompanyFa
   const revenue = fy ? revenueEur(fy) : undefined;
   const officers = (nc.officers?.list ?? [])
     .filter((o) => o.active)
-    .map((o) => ({ name: o.name, role: o.role, age: ageFromBirthDate(o.birthDate, now) }));
+    .map((o) => ({ name: o.name, role: o.role, age: ageFromBirthYear(o.birthYear, now) }));
   const withAge = officers.filter((o) => o.age !== undefined) as { name: string; role: string; age: number }[];
 
   const emp = nc.employees?.value;
@@ -119,6 +119,34 @@ export function extractFacts(nc: NormalizedCompany, now = new Date()): CompanyFa
   };
 }
 
-export function factsForPrompt(facts: CompanyFacts, score?: ScoreResult): string {
-  return JSON.stringify({ facts, score }, null, 1);
+/**
+ * Compact, prompt-safe view of a DealScoreResult: dimensions, DC, flags and
+ * per-factor evidence lines — enough for grounded reasoning without dumping
+ * the full evidence tree (AI charter: cite evidence, keep context tight).
+ */
+export function scoreForPrompt(score: DealScoreResult) {
+  return {
+    status: score.status,
+    statusReason: score.statusReason,
+    dealScore: score.dealScore,
+    tier: score.tier,
+    dataConfidence: score.dataConfidence,
+    dimensions: score.dimensions.map((d) => ({
+      id: d.id,
+      label: d.label,
+      score: d.score,
+      confidence: d.confidence,
+      lowCoverage: d.lowCoverage,
+    })),
+    flags: score.flags.map((f) => `${f.severity.toUpperCase()} ${f.id}: ${f.label} — ${f.detail}`),
+    evidence: score.factors
+      .slice()
+      .sort((a, b) => b.contribution - a.contribution)
+      .slice(0, 14)
+      .map((f) => `${f.dimension.toUpperCase()} · ${f.label}: ${Math.round(f.score)}/100 — ${f.reason}`),
+  };
+}
+
+export function factsForPrompt(facts: CompanyFacts, score?: DealScoreResult): string {
+  return JSON.stringify({ facts, score: score ? scoreForPrompt(score) : undefined }, null, 1);
 }

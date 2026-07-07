@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Sidebar } from "@/components/sidebar";
+import { CommandPalette } from "@/components/command-palette";
+import { ThemeSync } from "@/components/theme-sync";
+import { THEME_BOOT_SCRIPT } from "@/lib/theme";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -16,7 +19,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: { default: "DealScout — Acquisition OS", template: "%s · DealScout" },
   description:
-    "Deal-origination platform: scan public registries worldwide, score companies on fit and likelihood-to-sell, and run your acquisition pipeline.",
+    "Deal-origination platform: scan public registries worldwide, score companies on acquisition quality, close probability and stand-out quality, and run your acquisition pipeline.",
 };
 
 export default function RootLayout({
@@ -27,11 +30,24 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      data-theme="dark"
+      // The boot script may flip data-theme to the persisted "light" before
+      // hydration — tell React to accept the DOM (§4.1 no-flash boot).
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
+      <head>
+        {/* Applies the persisted theme before first paint (ux charter §4.1;
+            Next.js preventing-flash-before-hydration pattern). */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+      </head>
       <body className="min-h-full">
         <Sidebar />
         <main className="ml-56 min-h-screen px-6 py-6 lg:px-8">{children}</main>
+        {/* Global keyboard map + Cmd/Ctrl+K palette (ux charter §1.1). */}
+        <CommandPalette />
+        {/* Settings-KV → applied-theme reconciliation (R-05). */}
+        <ThemeSync />
       </body>
     </html>
   );

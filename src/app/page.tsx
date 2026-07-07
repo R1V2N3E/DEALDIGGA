@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { dashboardData } from "@/db/queries";
 import { countryFlag, countryName, formatMoney, timeAgo } from "@/lib/format";
 import { Badge, Card, CardHeader, EmptyState, StatCard } from "@/components/ui";
-import { ScorePill } from "@/components/score";
+import { ScoreBadge } from "@/components/score";
 import { ScanButton } from "@/components/scan-button";
 import { FirstRunSetup } from "@/components/first-run";
 
@@ -37,7 +37,7 @@ export default function DashboardPage() {
           accent="green"
         />
         <StatCard label="Active buy-boxes" value={activeTheses.length} hint={`${data.theses.length} total`} accent="sky" />
-        <StatCard label="Pipeline deals" value={data.pipelineCount} hint="across all stages" accent="gold" />
+        <StatCard label="Pipeline deals" value={data.pipelineCount} hint="across all stages" accent="none" />
         <StatCard label="Unread alerts" value={data.unreadAlerts} hint="watchtower signals" accent="none" />
       </div>
 
@@ -50,10 +50,10 @@ export default function DashboardPage() {
           <Card className="lg:col-span-2">
             <CardHeader
               title="Top targets"
-              subtitle="Highest composite score across your buy-boxes"
+              subtitle="Highest DealScore across your buy-boxes"
               action={
-                <Link href="/discovery" className="flex items-center gap-1 text-xs text-accent hover:underline">
-                  Open discovery <ArrowRight size={12} />
+                <Link href="/screener" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                  Open screener <ArrowRight size={12} />
                 </Link>
               }
             />
@@ -86,7 +86,7 @@ export default function DashboardPage() {
                         </span>
                       ) : null}
                       {t.pipelineStage ? <Badge tone="sky">{t.pipelineStage.replace("_", " ")}</Badge> : null}
-                      <ScorePill score={t.score?.composite} />
+                      <ScoreBadge score={t.score?.dealScore} tier={t.score?.tier} dc={t.score?.dc} />
                     </Link>
                   </li>
                 ))}
@@ -104,7 +104,7 @@ export default function DashboardPage() {
                     <div key={c.country} className="flex items-center gap-2">
                       <span className="w-6 text-sm">{countryFlag(c.country)}</span>
                       <span className="w-24 truncate text-xs text-ink-dim">{countryName(c.country)}</span>
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/8">
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-panel2">
                         <div
                           className="h-full rounded-full bg-sky2/70"
                           style={{ width: `${(c.n / maxCountry) * 100}%` }}
@@ -176,7 +176,7 @@ export default function DashboardPage() {
                     {t.description || "No description"}
                   </div>
                   <div className="mt-2 flex items-center justify-between">
-                    <Link href={`/discovery?thesisId=${t.id}`} className="text-xs text-sky2 hover:underline">
+                    <Link href={`/screener?thesis=${t.id}`} className="text-xs text-sky2 hover:underline">
                       View matches
                     </Link>
                     <ScanButton thesisId={t.id} label="Scan" variant="outline" />
@@ -200,7 +200,8 @@ export default function DashboardPage() {
           />
           <div className="flex flex-wrap gap-2 p-4">
             {Object.entries(data.stageCounts).map(([stage, n]) => (
-              <Badge key={stage} tone={stage === "closed" ? "green" : stage === "passed" ? "rose" : "sky"}>
+              // A passed deal is not an error (§5 StagePill): zinc, never warm.
+              <Badge key={stage} tone={stage === "closed" ? "green" : stage === "passed" ? "neutral" : "sky"}>
                 {stage.replace("_", " ")} · {n}
               </Badge>
             ))}

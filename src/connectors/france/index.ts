@@ -6,19 +6,35 @@ import type {
 } from "@/lib/types";
 import type { Connector, ConnectorSearchQuery, ConnectorSearchResult } from "../types";
 import { politeJson, qs } from "../http";
+import { websiteFromEmail } from "../webscan";
 import { FR_NAF_CODES } from "./naf-codes";
+import { birthYearFrom } from "@/lib/format";
 
 /**
- * France — two official no-key sources:
+ * France — three official no-key sources:
  *  - recherche-entreprises.api.gouv.fr: company search incl. directors with
  *    birth dates (the succession goldmine).
  *  - data.economie.gouv.fr "ratios_inpi_bce": filed INPI accounts with
  *    revenue, EBITDA (EBE), EBIT and net income by SIREN.
+ *  - data.ademe.fr "liste-des-entreprises-rge-2" (P1-06): the RGE
+ *    certified-installer directory — the one official open dataset carrying
+ *    company websites/e-mails, keyed by SIRET. Used for website discovery
+ *    because the registry itself publishes no contact fields; high overlap
+ *    with building-trade cohorts (NAF 43.x). Entity match is by SIREN prefix
+ *    of SIRET — a government identifier, not a name heuristic.
  */
 
 const SEARCH_BASE = "https://recherche-entreprises.api.gouv.fr/search";
 const RATIOS_BASE =
   "https://data.economie.gouv.fr/api/explore/v2.1/catalog/datasets/ratios_inpi_bce/records";
+const RGE_BASE =
+  "https://data.ademe.fr/data-fair/api/v1/datasets/liste-des-entreprises-rge-2/lines";
+/** Charter §5.2: every fetch from this connector is pinned to these hosts. */
+const HOSTS = ["recherche-entreprises.api.gouv.fr", "data.economie.gouv.fr", "data.ademe.fr"];
+
+function get<T>(url: string, opts: { ttlMs?: number } = {}) {
+  return politeJson<T>(url, { ...opts, allowedHosts: HOSTS });
+}
 
 /** INSEE workforce tranche code -> [min, max] employees. */
 const TRANCHES: Record<string, [number, number]> = {
@@ -109,7 +125,8 @@ function officersFrom(r: FrResult, ref: string): { list: Officer[]; prov: Proven
     list.push({
       name,
       role: d.qualite ?? "Dirigeant",
-      birthDate: d.date_de_naissance ?? d.annee_de_naissance ?? undefined,
+      // GDPR minimization: keep the birth year only (charter §7.3.2).
+      birthYear: birthYearFrom(d.date_de_naissance ?? d.annee_de_naissance ?? undefined),
       active: true,
     });
   }
@@ -179,19 +196,90 @@ interface RatioRecord {
   ebe?: number;
   ebit?: number;
   resultat_net?: number;
+  /** Filed-ratio depth (P1-05) — published on the same INPI/BCE dataset. */
+  autonomie_financiere?: number; // equity / balance-sheet total × 100
+  poids_bfr_exploitation_sur_ca?: number; // working capital (BFR) / revenue × 100
+  credit_clients_jours?: number; // DSO
+  rotation_des_stocks_jours?: number; // DIO
+  credit_fournisseurs_jours?: number; // DPO
+  caf_sur_ca?: number; // cash flow (CAF) / revenue × 100
+}
+
+/** Ratio fields arrive as numbers or numeric strings; anything else → undefined. */
+function num(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+interface RgeRecord {
+  siret?: string;
+  nom_entreprise?: string;
+  site_internet?: string;
+  email?: string;
+}
+
+/**
+ * Hosts that are a web PRESENCE but not the company's own website: social
+ * profiles, and directory/certifier profile pages the RGE dataset sometimes
+ * carries in site_internet (webscanning those would attribute third-party
+ * directory content to the company).
+ */
+const NON_WEBSITE_HOSTS =
+  /(?:^|\.|\/\/)(?:(facebook|instagram|linkedin|twitter|x)\.com|(qualit-enr|qualibat|qualifelec)\.(org|com|fr)|pagesjaunes\.fr|france-renov\.gouv\.fr)(\/|$)/i;
+
+/** Exported for tests. */
+export function cleanRgeWebsite(raw: string | undefined): string | undefined {
+  const v = (raw ?? "").trim();
+  if (!v || !v.includes(".") || /\s/.test(v)) return undefined;
+  if (NON_WEBSITE_HOSTS.test(v)) return undefined;
+  return v;
+}
+
+/**
+ * Website discovery via the ADEME RGE directory (P1-06). Returns the first
+ * usable website — or, failing that, business e-mail — published for any
+ * establishment (SIRET) of the SIREN. E-mails on generic mailbox domains are
+ * NOT stored (GDPR minimization: they identify a person's mailbox and cannot
+ * yield a company website).
+ */
+async function rgeWebsiteLookup(
+  siren: string,
+): Promise<{ website?: string; email?: string; ref: string } | undefined> {
+  const url = `${RGE_BASE}?${qs({
+    size: 24,
+    qs: `siret:${siren}*`,
+    select: "siret,nom_entreprise,site_internet,email",
+  })}`;
+  const res = await get<{ results?: RgeRecord[] }>(url);
+  if (res.status !== 200 || !res.data?.results) return undefined;
+  // Defensive: the wildcard is a query-string search; re-check the identifier.
+  const rows = res.data.results.filter((r) => r.siret?.startsWith(siren));
+  for (const r of rows) {
+    const website = cleanRgeWebsite(r.site_internet);
+    if (website) return { website, ref: url };
+  }
+  for (const r of rows) {
+    const email = (r.email ?? "").trim().toLowerCase();
+    if (email && websiteFromEmail(email)) return { email, ref: url };
+  }
+  return undefined;
 }
 
 export const franceConnector: Connector = {
   id: "recherche-entreprises",
   name: "Recherche d'entreprises (France)",
   description:
-    "Official French company search. Directors with birth dates in search results; filed INPI accounts (revenue, EBE, EBIT, net income) joined per SIREN.",
+    "Official French company search. Directors with birth dates in search results; filed INPI accounts (revenue, EBE, EBIT, net income) joined per SIREN; website discovery via the ADEME RGE installer directory.",
   searchCountries: ["FR"],
-  capabilities: ["search", "officers", "financials", "employees"],
+  capabilities: ["search", "officers", "financials", "employees", "website discovery"],
   docsUrl: "https://recherche-entreprises.api.gouv.fr/docs/",
 
   async health() {
-    const res = await politeJson<FrSearchResponse>(
+    const res = await get<FrSearchResponse>(
       `${SEARCH_BASE}?${qs({ q: "test", per_page: 1 })}`,
       { ttlMs: 60_000 },
     );
@@ -233,7 +321,7 @@ export const franceConnector: Connector = {
     for (const params of requests) {
       if (out.size >= query.limit) break;
       const url = `${SEARCH_BASE}?${qs(params)}`;
-      const res = await politeJson<FrSearchResponse>(url);
+      const res = await get<FrSearchResponse>(url);
       if (res.status !== 200 || !res.data) {
         warnings.push(`recherche-entreprises: HTTP ${res.status}`);
         continue;
@@ -250,31 +338,61 @@ export const franceConnector: Connector = {
   async enrich(company: NormalizedCompany): Promise<Partial<NormalizedCompany>> {
     const siren = company.registryId?.value;
     if (!siren) return {};
+    const patch: Partial<NormalizedCompany> = {};
+
     const where = encodeURIComponent(`siren="${siren}"`);
     const order = encodeURIComponent("date_cloture_exercice desc");
     const url = `${RATIOS_BASE}?where=${where}&order_by=${order}&limit=4`;
-    const res = await politeJson<{ results?: RatioRecord[] }>(url);
-    if (res.status !== 200 || !res.data?.results?.length) return {};
-
-    const byYear = new Map<number, FinancialYear>();
-    for (const r of res.data.results) {
-      const year = r.date_cloture_exercice ? Number(r.date_cloture_exercice.slice(0, 4)) : NaN;
-      if (!Number.isFinite(year) || byYear.has(year)) continue;
-      byYear.set(year, {
-        year,
-        currency: "EUR",
-        revenue: r.chiffre_d_affaires,
-        ebitda: r.ebe,
-        ebit: r.ebit,
-        netIncome: r.resultat_net,
-      });
+    const res = await get<{ results?: RatioRecord[] }>(url);
+    if (res.status === 200 && res.data?.results?.length) {
+      const byYear = new Map<number, FinancialYear>();
+      for (const r of res.data.results) {
+        const year = r.date_cloture_exercice ? Number(r.date_cloture_exercice.slice(0, 4)) : NaN;
+        if (!Number.isFinite(year) || byYear.has(year)) continue;
+        byYear.set(year, {
+          year,
+          currency: "EUR",
+          revenue: num(r.chiffre_d_affaires),
+          ebitda: num(r.ebe),
+          ebit: num(r.ebit),
+          netIncome: num(r.resultat_net),
+          equityRatioPct: num(r.autonomie_financiere),
+          bfrPctRevenue: num(r.poids_bfr_exploitation_sur_ca),
+          receivableDays: num(r.credit_clients_jours),
+          inventoryDays: num(r.rotation_des_stocks_jours),
+          payableDays: num(r.credit_fournisseurs_jours),
+          cafPctRevenue: num(r.caf_sur_ca),
+        });
+      }
+      if (byYear.size > 0) {
+        patch.financials = {
+          years: [...byYear.values()].sort((a, b) => b.year - a.year),
+          prov: { source: "recherche-entreprises", ref: url, fetchedAt: new Date().toISOString() },
+        };
+      }
     }
-    if (byYear.size === 0) return {};
-    return {
-      financials: {
-        years: [...byYear.values()].sort((a, b) => b.year - a.year),
-        prov: { source: "recherche-entreprises", ref: url, fetchedAt: new Date().toISOString() },
-      },
-    };
+
+    // Website discovery (P1-06): only when the record has no site and no
+    // e-mail domain to derive one from — the registry publishes neither.
+    if (!company.website?.value && !websiteFromEmail(company.email?.value)) {
+      try {
+        const found = await rgeWebsiteLookup(siren);
+        if (found?.website) {
+          patch.website = {
+            value: found.website,
+            prov: { source: "ademe-rge", ref: found.ref, fetchedAt: new Date().toISOString() },
+          };
+        } else if (found?.email) {
+          patch.email = {
+            value: found.email,
+            prov: { source: "ademe-rge", ref: found.ref, fetchedAt: new Date().toISOString() },
+          };
+        }
+      } catch {
+        // best-effort: discovery failure must not block the ratio depth
+      }
+    }
+
+    return patch;
   },
 };

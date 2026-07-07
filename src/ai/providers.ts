@@ -138,6 +138,17 @@ export function resolveAi(db: DB): AiClient {
   return fallbackClient;
 }
 
+/**
+ * Security charter §6.3 egress gate: confidential-class data (thesis/buy-box
+ * parameters, notes, valuations) may reach an external LLM only with this
+ * explicit opt-in (settings toggle or env var). Default off. The local
+ * deterministic path is unaffected — nothing leaves the machine there.
+ */
+export function aiMaySendConfidential(db: DB): boolean {
+  const v = getSetting(db, "ai_send_confidential") ?? process.env.DEALSCOUT_AI_SEND_CONFIDENTIAL;
+  return v === "true" || v === "1";
+}
+
 export function aiStatus(db: DB): AiStatus {
   const client = resolveAi(db);
   return {

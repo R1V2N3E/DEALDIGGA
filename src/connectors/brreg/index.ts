@@ -6,6 +6,7 @@ import type {
 } from "@/lib/types";
 import type { Connector, ConnectorSearchQuery, ConnectorSearchResult } from "../types";
 import { politeJson, qs } from "../http";
+import { birthYearFrom } from "@/lib/format";
 
 /**
  * Norway — Brønnøysundregistrene open API. No key, no registration.
@@ -16,6 +17,12 @@ import { politeJson, qs } from "../http";
 
 const BASE = "https://data.brreg.no/enhetsregisteret/api";
 const REGNSKAP = "https://data.brreg.no/regnskapsregisteret/regnskap";
+/** Charter §5.2: every fetch from this connector is pinned to these hosts. */
+const HOSTS = ["data.brreg.no"];
+
+function get<T>(url: string, opts: { ttlMs?: number } = {}) {
+  return politeJson<T>(url, { ...opts, allowedHosts: HOSTS });
+}
 
 interface BrregEnhet {
   organisasjonsnummer: string;
@@ -142,7 +149,7 @@ export const brregConnector: Connector = {
   docsUrl: "https://data.brreg.no/enhetsregisteret/api/dokumentasjon/",
 
   async health() {
-    const res = await politeJson<BrregSearchResponse>(`${BASE}/enheter?${qs({ size: 1 })}`, {
+    const res = await get<BrregSearchResponse>(`${BASE}/enheter?${qs({ size: 1 })}`, {
       ttlMs: 60_000,
     });
     return res.status === 200
@@ -173,7 +180,7 @@ export const brregConnector: Connector = {
         params.navn = query.keywords[0];
       }
       const url = `${BASE}/enheter?${qs(params)}`;
-      const res = await politeJson<BrregSearchResponse>(url);
+      const res = await get<BrregSearchResponse>(url);
       if (res.status !== 200 || !res.data) {
         warnings.push(`brreg search ${code ?? "keyword"}: HTTP ${res.status}`);
         continue;
@@ -193,7 +200,7 @@ export const brregConnector: Connector = {
     const patch: Partial<NormalizedCompany> = {};
 
     const rollerUrl = `${BASE}/enheter/${orgnr}/roller`;
-    const roller = await politeJson<RollerResponse>(rollerUrl);
+    const roller = await get<RollerResponse>(rollerUrl);
     if (roller.status === 200 && roller.data?.rollegrupper) {
       const list: Officer[] = [];
       for (const group of roller.data.rollegrupper) {
@@ -206,7 +213,8 @@ export const brregConnector: Connector = {
             name,
             role: r.type?.beskrivelse ?? group.type?.beskrivelse ?? "Officer",
             roleCode: r.type?.kode,
-            birthDate: r.person.fodselsdato,
+            // GDPR minimization: keep the birth year only (charter §7.3.2).
+            birthYear: birthYearFrom(r.person.fodselsdato),
             active: !r.avregistrert && !r.person.erDoed,
           });
         }
@@ -215,7 +223,7 @@ export const brregConnector: Connector = {
     }
 
     const regnskapUrl = `${REGNSKAP}/${orgnr}`;
-    const regnskap = await politeJson<RegnskapEntry[]>(regnskapUrl);
+    const regnskap = await get<RegnskapEntry[]>(regnskapUrl);
     if (regnskap.status === 200 && Array.isArray(regnskap.data)) {
       const years: FinancialYear[] = [];
       for (const entry of regnskap.data) {

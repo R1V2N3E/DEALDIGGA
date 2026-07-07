@@ -17,10 +17,11 @@ interface Alert {
   createdAt: string;
 }
 
+// Monitoring signals are not engine risks — no warm tones here (§4.4).
 const TYPE_META: Record<string, { icon: typeof Bell; tone: "green" | "sky" | "amber" | "neutral" }> = {
   new_match: { icon: Sparkles, tone: "green" },
-  score_change: { icon: TrendingUp, tone: "amber" },
-  sync: { icon: Radar, tone: "sky" },
+  score_change: { icon: TrendingUp, tone: "sky" },
+  sync: { icon: Radar, tone: "neutral" },
 };
 
 export default function AlertsPage() {
@@ -77,7 +78,7 @@ export default function AlertsPage() {
               "rounded-full border px-3 py-1 text-xs transition-colors",
               filter === t
                 ? "border-accent/40 bg-accent/10 text-accent"
-                : "border-edge2 text-ink-dim hover:border-white/25",
+                : "border-edge2 text-ink-dim hover:text-ink",
             )}
           >
             {t === "" ? "All" : t.replace("_", " ")}
@@ -108,7 +109,7 @@ export default function AlertsPage() {
                   <span
                     className={cn(
                       "mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border",
-                      meta.tone === "green" && "border-accent/30 bg-accent/10 text-accent",
+                      meta.tone === "green" && "border-positive/30 bg-positive/10 text-positive",
                       meta.tone === "amber" && "border-gold/30 bg-gold/10 text-gold",
                       meta.tone === "sky" && "border-sky2/30 bg-sky2/10 text-sky2",
                       meta.tone === "neutral" && "border-edge2 bg-panel2 text-ink-dim",

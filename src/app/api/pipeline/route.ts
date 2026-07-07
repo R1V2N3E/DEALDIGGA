@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { getDb, nowIso, schema } from "@/db";
+import { requireSameOrigin } from "@/lib/security";
 
 export async function GET() {
   const db = getDb();
@@ -29,31 +30,63 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const db = getDb();
   const body = (await req.json().catch(() => ({}))) as {
     companyId?: number;
+    /** Bulk form (screener S8): idempotent multi-add, existing rows skipped. */
+    companyIds?: number[];
     thesisId?: number;
     stage?: string;
   };
-  if (!body.companyId) {
+  const ids = [
+    ...new Set(
+      [
+        ...(typeof body.companyId === "number" ? [body.companyId] : []),
+        ...(Array.isArray(body.companyIds)
+          ? body.companyIds.filter((n): n is number => typeof n === "number" && Number.isInteger(n))
+          : []),
+      ],
+    ),
+  ];
+  if (ids.length === 0) {
     return NextResponse.json({ error: "companyId is required" }, { status: 400 });
   }
-  const existing = db
-    .select()
-    .from(schema.pipelineItems)
-    .where(eq(schema.pipelineItems.companyId, body.companyId))
-    .get();
-  if (existing) return NextResponse.json({ item: existing });
-  const row = db
-    .insert(schema.pipelineItems)
-    .values({
-      companyId: body.companyId,
-      thesisId: body.thesisId,
-      stage: body.stage ?? "identified",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    })
-    .returning()
-    .get();
-  return NextResponse.json({ item: row }, { status: 201 });
+  if (ids.length === 1) {
+    const existing = db
+      .select()
+      .from(schema.pipelineItems)
+      .where(eq(schema.pipelineItems.companyId, ids[0]))
+      .get();
+    if (existing) return NextResponse.json({ item: existing });
+    const row = db
+      .insert(schema.pipelineItems)
+      .values({
+        companyId: ids[0],
+        thesisId: body.thesisId,
+        stage: body.stage ?? "identified",
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      })
+      .returning()
+      .get();
+    return NextResponse.json({ item: row }, { status: 201 });
+  }
+  let added = 0;
+  for (const companyId of ids) {
+    const res = db
+      .insert(schema.pipelineItems)
+      .values({
+        companyId,
+        thesisId: body.thesisId,
+        stage: body.stage ?? "identified",
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      })
+      .onConflictDoNothing({ target: schema.pipelineItems.companyId })
+      .run();
+    added += res.changes;
+  }
+  return NextResponse.json({ added, skipped: ids.length - added }, { status: 201 });
 }

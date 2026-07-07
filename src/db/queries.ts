@@ -1,11 +1,29 @@
 import { and, desc, eq, inArray, like, sql } from "drizzle-orm";
 import type { DB } from "@/db";
 import { schema } from "@/db";
+import { computeCohortStats } from "./cohort";
 import { mergeFinancialRows, type CompanyBundle } from "./mappers";
 import { profitEur } from "@/scoring";
-import type { FinancialYear } from "@/lib/types";
+import type { FinancialYear, ScoreFlag, ScoreStatus, Tier } from "@/lib/types";
 
 /** Read-side queries shared by API routes and server components. */
+
+/** Canonical-model score summary attached to list rows (framework §7). */
+export interface ScoreSummary {
+  status: ScoreStatus;
+  statusReason: string | null;
+  /** Null when the status yields no composite (screened_out/disqualified). */
+  dealScore: number | null;
+  dealScoreRaw: number | null;
+  tier: Tier | null;
+  aq: number | null;
+  cp: number | null;
+  so: number | null;
+  /** DataConfidence 0–1. */
+  dc: number | null;
+  flags: ScoreFlag[];
+  computedAt: string;
+}
 
 export interface CompanyListItem {
   id: number;
@@ -21,26 +39,69 @@ export interface CompanyListItem {
   incorporated: string | null;
   website: string | null;
   lastSyncedAt: string;
-  score?: {
-    fit: number;
-    sellability: number;
-    confidence: number;
-    composite: number;
-  };
+  /** Undefined until the company is scored under the canonical model. */
+  score?: ScoreSummary;
   profitEur?: number;
   profitYear?: number;
   profitIsEstimate?: boolean;
   pipelineStage?: string;
 }
 
+export type CompanySort = "dealScore" | "aq" | "cp" | "so" | "dc" | "name" | "employees" | "recent";
+
 export interface CompanyListFilters {
   thesisId?: number;
   q?: string;
   country?: string;
-  minComposite?: number;
-  sort?: "composite" | "sellability" | "fit" | "confidence" | "name" | "employees" | "recent";
+  /** Filter on the ranked-model composite (ranked rows only carry one). */
+  minDealScore?: number;
+  /** Restrict to one lifecycle status, e.g. "ranked" or "enrich". */
+  status?: ScoreStatus;
+  sort?: CompanySort;
   limit?: number;
   offset?: number;
+}
+
+type ScoreRow = typeof schema.scores.$inferSelect;
+
+function parseFlags(raw: string | null): ScoreFlag[] {
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw) as ScoreFlag[];
+  } catch {
+    return [];
+  }
+}
+
+/** Map a scores row to the API summary; legacy-model rows return undefined. */
+function toScoreSummary(s: ScoreRow | undefined): ScoreSummary | undefined {
+  if (!s || !s.status) return undefined;
+  return {
+    status: s.status as ScoreStatus,
+    statusReason: s.statusReason,
+    dealScore: s.dealScore,
+    dealScoreRaw: s.dealScoreRaw,
+    tier: (s.tier as Tier | null) ?? null,
+    aq: s.aq,
+    cp: s.cp,
+    so: s.so,
+    dc: s.dc,
+    flags: parseFlags(s.flagsJson),
+    computedAt: s.computedAt,
+  };
+}
+
+/** ranked > enrich > stand_out_fail > disqualified > screened_out > unscored. */
+const STATUS_ORDER: Record<string, number> = {
+  ranked: 0,
+  enrich: 1,
+  stand_out_fail: 2,
+  disqualified: 3,
+  screened_out: 4,
+};
+
+function statusRank(s: ScoreSummary | undefined): number {
+  return s ? (STATUS_ORDER[s.status] ?? 5) : 6;
 }
 
 export function listCompanies(db: DB, filters: CompanyListFilters): { items: CompanyListItem[]; total: number } {
@@ -72,7 +133,17 @@ export function listCompanies(db: DB, filters: CompanyListFilters): { items: Com
   const bestScore = new Map<number, (typeof scoreRows)[number]>();
   for (const s of scoreRows) {
     const cur = bestScore.get(s.companyId);
-    if (!cur || s.composite > cur.composite) bestScore.set(s.companyId, s);
+    if (!cur) {
+      bestScore.set(s.companyId, s);
+      continue;
+    }
+    // Prefer the healthiest status, then the highest composite.
+    const a = toScoreSummary(s);
+    const b = toScoreSummary(cur);
+    const byStatus = statusRank(a) - statusRank(b);
+    if (byStatus < 0 || (byStatus === 0 && (a?.dealScore ?? -1) > (b?.dealScore ?? -1))) {
+      bestScore.set(s.companyId, s);
+    }
   }
 
   const finRows = ids.length > 0
@@ -110,20 +181,21 @@ export function listCompanies(db: DB, filters: CompanyListFilters): { items: Com
       incorporated: c.incorporated,
       website: c.website,
       lastSyncedAt: c.lastSyncedAt,
-      score: s
-        ? { fit: s.fit, sellability: s.sellability, confidence: s.confidence, composite: s.composite }
-        : undefined,
+      score: toScoreSummary(s),
       profitEur: profit?.value,
       profitYear: latest?.year,
       pipelineStage: stageByCompany.get(c.id),
     };
   });
 
-  if (filters.minComposite !== undefined) {
-    items = items.filter((i) => (i.score?.composite ?? 0) >= (filters.minComposite as number));
+  if (filters.minDealScore !== undefined) {
+    items = items.filter((i) => (i.score?.dealScore ?? -1) >= (filters.minDealScore as number));
+  }
+  if (filters.status !== undefined) {
+    items = items.filter((i) => i.score?.status === filters.status);
   }
 
-  const sort = filters.sort ?? "composite";
+  const sort = filters.sort ?? "dealScore";
   items.sort((a, b) => {
     switch (sort) {
       case "name":
@@ -132,14 +204,20 @@ export function listCompanies(db: DB, filters: CompanyListFilters): { items: Com
         return (b.employeesCount ?? b.employeesMax ?? 0) - (a.employeesCount ?? a.employeesMax ?? 0);
       case "recent":
         return b.lastSyncedAt.localeCompare(a.lastSyncedAt);
-      case "fit":
-        return (b.score?.fit ?? -1) - (a.score?.fit ?? -1);
-      case "sellability":
-        return (b.score?.sellability ?? -1) - (a.score?.sellability ?? -1);
-      case "confidence":
-        return (b.score?.confidence ?? -1) - (a.score?.confidence ?? -1);
-      default:
-        return (b.score?.composite ?? -1) - (a.score?.composite ?? -1);
+      case "aq":
+        return (b.score?.aq ?? -1) - (a.score?.aq ?? -1);
+      case "cp":
+        return (b.score?.cp ?? -1) - (a.score?.cp ?? -1);
+      case "so":
+        return (b.score?.so ?? -1) - (a.score?.so ?? -1);
+      case "dc":
+        return (b.score?.dc ?? -1) - (a.score?.dc ?? -1);
+      default: {
+        // Actionability order: healthy statuses first, DealScore within.
+        const byStatus = statusRank(a.score) - statusRank(b.score);
+        if (byStatus !== 0) return byStatus;
+        return (b.score?.dealScore ?? -1) - (a.score?.dealScore ?? -1);
+      }
     }
   });
 
@@ -161,7 +239,28 @@ export function getBundle(db: DB, companyId: number): CompanyBundle | undefined 
     .from(schema.financials)
     .where(eq(schema.financials.companyId, companyId))
     .all();
-  return { company, officers: officerRows, financials: financialRows };
+  // Web-enrichment facts ride along (R-04): profile + AI grounding read them;
+  // sync's own bundle loader already included them for scoring.
+  const webSignalRows = db
+    .select()
+    .from(schema.webSignals)
+    .where(eq(schema.webSignals.companyId, companyId))
+    .all();
+  // Patent matches + derived cohort stats (P1-06) ride along the same way so
+  // profile scores and AI grounding see exactly what the scorer saw.
+  const patentRows = db
+    .select()
+    .from(schema.patents)
+    .where(eq(schema.patents.companyId, companyId))
+    .all();
+  return {
+    company,
+    officers: officerRows,
+    financials: financialRows,
+    webSignals: webSignalRows,
+    patents: patentRows,
+    cohort: computeCohortStats(db, company),
+  };
 }
 
 export function getCompanyDetail(db: DB, companyId: number) {
@@ -172,11 +271,18 @@ export function getCompanyDetail(db: DB, companyId: number) {
       id: schema.scores.id,
       thesisId: schema.scores.thesisId,
       thesisName: schema.theses.name,
-      fit: schema.scores.fit,
-      sellability: schema.scores.sellability,
-      confidence: schema.scores.confidence,
-      composite: schema.scores.composite,
-      signalsJson: schema.scores.signalsJson,
+      status: schema.scores.status,
+      statusReason: schema.scores.statusReason,
+      dealScore: schema.scores.dealScore,
+      dealScoreRaw: schema.scores.dealScoreRaw,
+      tier: schema.scores.tier,
+      aq: schema.scores.aq,
+      cp: schema.scores.cp,
+      so: schema.scores.so,
+      dc: schema.scores.dc,
+      /** Full DealScoreResult (§7.5 evidence tree); null on legacy rows. */
+      resultJson: schema.scores.resultJson,
+      frameworkVersion: schema.scores.frameworkVersion,
       computedAt: schema.scores.computedAt,
     })
     .from(schema.scores)
@@ -220,7 +326,7 @@ export function dashboardData(db: DB) {
 
   const lastRun = db.select().from(schema.syncRuns).orderBy(desc(schema.syncRuns.id)).limit(1).get();
 
-  const { items: topTargets } = listCompanies(db, { limit: 6, sort: "composite" });
+  const { items: topTargets } = listCompanies(db, { limit: 6, sort: "dealScore" });
 
   return {
     companyCount,
@@ -231,6 +337,6 @@ export function dashboardData(db: DB) {
     alerts,
     unreadAlerts,
     lastRun,
-    topTargets: topTargets.filter((t) => t.score !== undefined),
+    topTargets: topTargets.filter((t) => t.score?.dealScore != null),
   };
 }

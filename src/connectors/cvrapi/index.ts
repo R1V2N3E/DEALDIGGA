@@ -11,6 +11,12 @@ import { politeJson, qs } from "../http";
  */
 
 const BASE = "https://cvrapi.dk/api";
+/** Charter §5.2: every fetch from this connector is pinned to these hosts. */
+const HOSTS = ["cvrapi.dk"];
+
+function get<T>(url: string, opts: { ttlMs?: number } = {}) {
+  return politeJson<T>(url, { ...opts, allowedHosts: HOSTS });
+}
 
 interface CvrResponse {
   vat?: number;
@@ -91,7 +97,7 @@ export const cvrapiConnector: Connector = {
   docsUrl: "https://cvrapi.dk/documentation",
 
   async health() {
-    const res = await politeJson<CvrResponse>(`${BASE}?${qs({ search: "carlsberg", country: "dk" })}`, {
+    const res = await get<CvrResponse>(`${BASE}?${qs({ search: "carlsberg", country: "dk" })}`, {
       ttlMs: 24 * 3600 * 1000,
     });
     return res.status === 200
@@ -105,7 +111,7 @@ export const cvrapiConnector: Connector = {
     // Hard cap: this is a lookup API, not a screener.
     for (const kw of query.keywords.slice(0, 3)) {
       const url = `${BASE}?${qs({ search: kw, country: "dk" })}`;
-      const res = await politeJson<CvrResponse>(url, { ttlMs: 24 * 3600 * 1000 });
+      const res = await get<CvrResponse>(url, { ttlMs: 24 * 3600 * 1000 });
       if (res.status !== 200 || !res.data || res.data.error) {
         if (res.status !== 200) warnings.push(`cvrapi ${kw}: HTTP ${res.status}`);
         continue;

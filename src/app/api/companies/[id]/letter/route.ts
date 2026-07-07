@@ -3,10 +3,13 @@ import { getDb, nowIso, schema } from "@/db";
 import { getBundle } from "@/db/queries";
 import { bundleToNormalized } from "@/db/mappers";
 import { generateLetter } from "@/ai/features";
+import { requireSameOrigin } from "@/lib/security";
 
 export const maxDuration = 120;
 
-export async function POST(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   const bundle = getBundle(db, Number(id));

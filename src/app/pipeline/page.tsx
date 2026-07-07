@@ -1,10 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { KanbanSquare, StickyNote, Trash2 } from "lucide-react";
 import { Button, EmptyState, Spinner, cn } from "@/components/ui";
+import { useConfirm } from "@/components/confirm-dialog";
 import { countryFlag } from "@/lib/format";
+import {
+  STAGE_LABELS,
+  STAGE_ORDER,
+  stageChangeGuard,
+  stageReasonNote,
+  type StageId,
+} from "@/lib/pipeline-stages";
 
 interface PipelineItem {
   id: number;
@@ -19,16 +27,18 @@ interface PipelineItem {
   updatedAt: string;
 }
 
-const STAGES: { id: string; label: string; tone: string }[] = [
-  { id: "identified", label: "Identified", tone: "border-t-zinc-500" },
-  { id: "researched", label: "Researched", tone: "border-t-sky-400" },
-  { id: "contacted", label: "Contacted", tone: "border-t-violet-400" },
-  { id: "in_dialogue", label: "In dialogue", tone: "border-t-amber-400" },
-  { id: "loi", label: "LOI", tone: "border-t-orange-400" },
-  { id: "diligence", label: "Diligence", tone: "border-t-rose-400" },
-  { id: "closed", label: "Closed", tone: "border-t-emerald-400" },
-  { id: "passed", label: "Passed", tone: "border-t-zinc-700" },
-];
+// Stage colors per ux charter §5 (StagePill): neutral palette, closed =
+// tier-A emerald, passed = zinc — never warm (a passed deal is not an error).
+const STAGE_TONES: Record<StageId, string> = {
+  identified: "border-t-edge2",
+  researched: "border-t-edge2",
+  contacted: "border-t-edge2",
+  in_dialogue: "border-t-edge2",
+  loi: "border-t-edge2",
+  diligence: "border-t-edge2",
+  closed: "border-t-tier-a",
+  passed: "border-t-tier-d",
+};
 
 export default function PipelinePage() {
   const [items, setItems] = useState<PipelineItem[]>([]);
@@ -37,6 +47,17 @@ export default function PipelinePage() {
   const [overStage, setOverStage] = useState<string | null>(null);
   const [notesFor, setNotesFor] = useState<number | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
+  /** Card with an in-flight mutation — pending until the server acks (§1.3). */
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const { confirm, confirmDialog } = useConfirm();
+
+  const [note, setNote] = useState<string | null>(null);
+  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flash = useCallback((text: string) => {
+    setNote(text);
+    if (noteTimer.current) clearTimeout(noteTimer.current);
+    noteTimer.current = setTimeout(() => setNote(null), 5000);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -52,19 +73,116 @@ export default function PipelinePage() {
     load();
   }, [load]);
 
-  async function moveTo(id: number, stage: string) {
-    setItems((prev) => prev.map((i) => (i.id === id ? { ...i, stage } : i)));
-    await fetch(`/api/pipeline/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stage }),
-    });
-    load();
+  /**
+   * Stage moves are not on the §1.3 optimistic allowlist: guarded per the
+   * §1.2 matrix, then pending (card dimmed) until the server acknowledges.
+   * Failures leave the board unchanged and say so.
+   */
+  async function moveTo(item: PipelineItem, target: StageId) {
+    if (item.stage === target || busyId !== null) return;
+    const guard = stageChangeGuard(item.stage, target);
+    const fromLabel = STAGE_LABELS[item.stage as StageId] ?? item.stage;
+    const toLabel = STAGE_LABELS[target];
+    let reason = "";
+    if (guard.kind !== "none") {
+      const backwards = STAGE_ORDER.indexOf(target) < STAGE_ORDER.indexOf(item.stage as StageId);
+      const res = await confirm(
+        target === "passed"
+          ? {
+              title: `Pass on ${item.companyName}`,
+              body: (
+                <>
+                  <strong className="text-ink">{item.companyName}</strong> moves from{" "}
+                  <em>{fromLabel}</em> to <em>Passed</em> and leaves the active pipeline. Your
+                  reason is stored on the deal and feeds match calibration.
+                </>
+              ),
+              actionLabel: "Pass on this deal",
+              reason: { label: "Why pass?", placeholder: "e.g. owner not selling, price expectations, channel dead…" },
+            }
+          : backwards
+            ? {
+                title: `Move ${item.companyName} back to ${toLabel}`,
+                body: (
+                  <>
+                    <strong className="text-ink">{item.companyName}</strong> regresses from{" "}
+                    <em>{fromLabel}</em> to <em>{toLabel}</em>. The reason is stored on the deal.
+                  </>
+                ),
+                actionLabel: `Move back to ${toLabel}`,
+                reason: { label: "Why move back?" },
+              }
+            : {
+                title: `Advance ${item.companyName} to ${toLabel}`,
+                body: (
+                  <>
+                    <strong className="text-ink">{item.companyName}</strong> moves from{" "}
+                    <em>{fromLabel}</em> to <em>{toLabel}</em>. Stage changes past Contacted are a
+                    human decision — confirm to proceed.
+                  </>
+                ),
+                actionLabel: `Advance to ${toLabel}`,
+              },
+      );
+      if (!res.confirmed) return;
+      reason = res.reason;
+    }
+
+    setBusyId(item.id);
+    try {
+      const body: { stage: string; notes?: string } = { stage: target };
+      if (reason) {
+        const line = stageReasonNote(target, reason, new Date().toISOString());
+        body.notes = item.notes ? `${item.notes}\n${line}` : line;
+      }
+      const res = await fetch(`/api/pipeline/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+      setItems((prev) =>
+        prev.map((i) =>
+          i.id === item.id ? { ...i, stage: target, notes: body.notes ?? i.notes } : i,
+        ),
+      );
+    } catch (err) {
+      flash(
+        `Moving ${item.companyName} failed — nothing changed (${err instanceof Error ? err.message : "error"})`,
+      );
+    } finally {
+      setBusyId(null);
+    }
   }
 
-  async function remove(id: number) {
-    setItems((prev) => prev.filter((i) => i.id !== id));
-    await fetch(`/api/pipeline/${id}`, { method: "DELETE" });
+  /** Deletes confirm per §1.2 — restates the target and the consequence. */
+  async function remove(item: PipelineItem) {
+    if (busyId !== null) return;
+    const res = await confirm({
+      title: `Remove ${item.companyName} from the pipeline`,
+      body: (
+        <>
+          Deletes this deal card with its stage and notes. The company itself stays in the
+          universe and can be re-added from the screener or its profile.
+        </>
+      ),
+      actionLabel: "Remove deal",
+      tone: "danger",
+    });
+    if (!res.confirmed) return;
+    setBusyId(item.id);
+    try {
+      const resp = await fetch(`/api/pipeline/${item.id}`, { method: "DELETE" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      setItems((prev) => prev.filter((i) => i.id !== item.id));
+    } catch {
+      flash(`Removing ${item.companyName} failed — nothing changed`);
+    } finally {
+      setBusyId(null);
+    }
   }
 
   async function saveNotes(id: number) {
@@ -84,6 +202,12 @@ export default function PipelinePage() {
         Drag deals between stages. {items.length} companies in play.
       </p>
 
+      {note ? (
+        <div className="mt-3 w-fit rounded-md border border-flag-gate/30 bg-flag-gate/10 px-3 py-1.5 text-xs text-flag-gate">
+          {note}
+        </div>
+      ) : null}
+
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-16 text-sm text-ink-dim">
           <Spinner /> Loading board…
@@ -93,40 +217,41 @@ export default function PipelinePage() {
           <EmptyState
             icon={<KanbanSquare size={28} />}
             title="Pipeline is empty"
-            body="Add targets from Discovery or a company profile; work them from first contact to close here."
+            body="Add targets from the Screener or a company profile; work them from first contact to close here."
             action={
-              <Link href="/discovery" className="text-xs text-accent hover:underline">
-                Open discovery →
+              <Link href="/screener" className="text-xs text-accent hover:underline">
+                Open screener →
               </Link>
             }
           />
         </div>
       ) : (
         <div className="mt-5 flex gap-3 overflow-x-auto pb-4">
-          {STAGES.map((stage) => {
-            const inStage = items.filter((i) => i.stage === stage.id);
+          {STAGE_ORDER.map((stageId) => {
+            const inStage = items.filter((i) => i.stage === stageId);
             return (
               <div
-                key={stage.id}
+                key={stageId}
                 className={cn(
                   "flex w-64 shrink-0 flex-col rounded-xl border border-edge bg-panel/60 transition-colors",
-                  overStage === stage.id && "border-accent/40 bg-accent/5",
+                  overStage === stageId && "border-accent/40 bg-accent/5",
                 )}
                 onDragOver={(e) => {
                   e.preventDefault();
-                  setOverStage(stage.id);
+                  setOverStage(stageId);
                 }}
                 onDragLeave={() => setOverStage(null)}
                 onDrop={(e) => {
                   e.preventDefault();
                   setOverStage(null);
-                  if (dragId !== null) moveTo(dragId, stage.id);
+                  const dragged = dragId !== null ? items.find((i) => i.id === dragId) : undefined;
+                  if (dragged) void moveTo(dragged, stageId);
                 }}
               >
-                <div className={cn("rounded-t-xl border-t-2 px-3 py-2.5", stage.tone)}>
+                <div className={cn("rounded-t-xl border-t-2 px-3 py-2.5", STAGE_TONES[stageId])}>
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold uppercase tracking-wider text-ink-dim">
-                      {stage.label}
+                      {STAGE_LABELS[stageId]}
                     </span>
                     <span className="tnum rounded-full bg-panel2 px-1.5 py-0.5 text-[10px] text-ink-faint">
                       {inStage.length}
@@ -137,20 +262,24 @@ export default function PipelinePage() {
                   {inStage.map((item) => (
                     <div
                       key={item.id}
-                      draggable
+                      draggable={busyId !== item.id}
                       onDragStart={() => setDragId(item.id)}
                       onDragEnd={() => setDragId(null)}
                       className={cn(
                         "cursor-grab rounded-lg border border-edge bg-panel2/70 p-2.5 transition-all active:cursor-grabbing",
                         dragId === item.id && "rotate-1 opacity-60",
+                        busyId === item.id && "pointer-events-none opacity-50",
                       )}
                     >
-                      <Link
-                        href={`/companies/${item.companyId}`}
-                        className="block truncate text-[13px] font-medium hover:text-accent"
-                      >
-                        {countryFlag(item.country)} {item.companyName}
-                      </Link>
+                      <div className="flex items-center gap-1.5">
+                        <Link
+                          href={`/companies/${item.companyId}`}
+                          className="block min-w-0 flex-1 truncate text-[13px] font-medium hover:text-accent"
+                        >
+                          {countryFlag(item.country)} {item.companyName}
+                        </Link>
+                        {busyId === item.id ? <Spinner className="size-3 shrink-0" /> : null}
+                      </div>
                       <div className="mt-0.5 truncate text-[11px] text-ink-faint">
                         {[item.industryLabel, item.city].filter(Boolean).join(" · ") || "—"}
                       </div>
@@ -191,7 +320,8 @@ export default function PipelinePage() {
                           <button
                             className="text-ink-faint hover:text-rose2"
                             title="Remove from pipeline"
-                            onClick={() => remove(item.id)}
+                            aria-label={`Remove ${item.companyName} from the pipeline`}
+                            onClick={() => void remove(item)}
                           >
                             <Trash2 size={11} />
                           </button>
@@ -205,6 +335,8 @@ export default function PipelinePage() {
           })}
         </div>
       )}
+
+      {confirmDialog}
     </div>
   );
 }

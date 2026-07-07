@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb, nowIso, schema } from "@/db";
 import { PIPELINE_STAGES } from "@/db/schema";
+import { requireSameOrigin } from "@/lib/security";
 
 export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   const body = (await req.json().catch(() => ({}))) as {
@@ -29,7 +32,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   return NextResponse.json({ item: row });
 }
 
-export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   db.delete(schema.pipelineItems).where(eq(schema.pipelineItems.id, Number(id))).run();

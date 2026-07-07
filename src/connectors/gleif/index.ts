@@ -12,6 +12,12 @@ import { politeJson, qs } from "../http";
  */
 
 const BASE = "https://api.gleif.org/api/v1";
+/** Charter §5.2: every fetch from this connector is pinned to these hosts. */
+const HOSTS = ["api.gleif.org"];
+
+function get<T>(url: string, opts: { ttlMs?: number } = {}) {
+  return politeJson<T>(url, { ...opts, allowedHosts: HOSTS });
+}
 
 interface GleifRecord {
   id: string;
@@ -121,7 +127,7 @@ export const gleifConnector: Connector = {
   docsUrl: "https://www.gleif.org/en/lei-data/gleif-api",
 
   async health() {
-    const res = await politeJson<GleifResponse>(
+    const res = await get<GleifResponse>(
       `${BASE}/lei-records?${qs({ "page[size]": 1 })}`,
       { ttlMs: 60_000 },
     );
@@ -146,7 +152,7 @@ export const gleifConnector: Connector = {
         };
         if (kw) params["filter[fulltext]"] = kw;
         const url = `${BASE}/lei-records?${qs(params)}`;
-        const res = await politeJson<GleifResponse>(url);
+        const res = await get<GleifResponse>(url);
         if (res.status !== 200 || !res.data) {
           warnings.push(`gleif ${country}/${kw || "*"}: HTTP ${res.status}`);
           continue;
@@ -165,7 +171,7 @@ export const gleifConnector: Connector = {
     const lei = company.lei?.value;
     if (!lei) return {};
     const excUrl = `${BASE}/lei-records/${lei}/direct-parent-reporting-exception`;
-    const exc = await politeJson<ExceptionResponse>(excUrl);
+    const exc = await get<ExceptionResponse>(excUrl);
     if (exc.status === 200 && exc.data?.data?.attributes?.reason) {
       const reason = exc.data.data.attributes.reason;
       return {
@@ -179,7 +185,7 @@ export const gleifConnector: Connector = {
       };
     }
     const parentUrl = `${BASE}/lei-records/${lei}/direct-parent`;
-    const parent = await politeJson<ParentResponse>(parentUrl);
+    const parent = await get<ParentResponse>(parentUrl);
     if (parent.status === 200 && parent.data?.data?.attributes?.entity?.legalName?.name) {
       return {
         ownership: {

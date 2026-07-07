@@ -4,11 +4,14 @@ import { getBundle } from "@/db/queries";
 import { bundleToNormalized, thesisToBuyBox } from "@/db/mappers";
 import { generateDossier } from "@/ai/features";
 import { and, eq } from "drizzle-orm";
-import type { ScoreResult } from "@/lib/types";
+import type { DealScoreResult } from "@/lib/types";
+import { requireSameOrigin } from "@/lib/security";
 
 export const maxDuration = 120;
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   const body = (await req.json().catch(() => ({}))) as { thesisId?: number };
@@ -16,7 +19,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!bundle) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const nc = bundleToNormalized(bundle);
-  let score: ScoreResult | undefined;
+  let score: DealScoreResult | undefined;
   let buyBox;
   if (body.thesisId) {
     const thesis = db.select().from(schema.theses).where(eq(schema.theses.id, body.thesisId)).get();
@@ -26,14 +29,13 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       .from(schema.scores)
       .where(and(eq(schema.scores.companyId, Number(id)), eq(schema.scores.thesisId, body.thesisId)))
       .get();
-    if (s) {
-      score = {
-        fit: s.fit,
-        sellability: s.sellability,
-        confidence: s.confidence,
-        composite: s.composite,
-        signals: JSON.parse(s.signalsJson),
-      };
+    // Legacy-model rows (resultJson null) contribute no score context until rescored.
+    if (s?.resultJson) {
+      try {
+        score = JSON.parse(s.resultJson) as DealScoreResult;
+      } catch {
+        score = undefined;
+      }
     }
   }
 

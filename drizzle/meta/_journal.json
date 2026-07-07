@@ -8,6 +8,62 @@
       "when": 1783380225540,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1783384781624,
+      "tag": "0001_boring_inertia",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1783384789078,
+      "tag": "0002_backfill_birth_year",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1783384809563,
+      "tag": "0003_breezy_screwball",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1783389527264,
+      "tag": "0004_loose_bug",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1783389564770,
+      "tag": "0005_backfill_dimension_weights",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1783389627920,
+      "tag": "0006_elite_madripoor",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1783395874126,
+      "tag": "0007_brave_ego",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1783404834120,
+      "tag": "0008_absent_galactus",
+      "breakpoints": true
     }
   ]
 }

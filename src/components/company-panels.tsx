@@ -12,10 +12,12 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Input, Label, Select, Spinner, cn } from "./ui";
-import { MiniBar, ScoreRing } from "./score";
+import { ConfidenceIndicator, FlagChip, ScoreRing, StatusBadge } from "./score";
+import { EvidenceTree } from "./evidence-tree";
 import { computeDeal, DEFAULT_DEAL_ASSUMPTIONS } from "@/lib/valuation";
+import { dcMultiplier, type RegistryMeta } from "@/lib/evidence";
 import { formatMoney, formatDateTime } from "@/lib/format";
-import type { ScoreSignal } from "@/lib/types";
+import type { DealScoreResult } from "@/lib/types";
 
 // ---------------------------------------------------------------- actions
 
@@ -91,41 +93,36 @@ export function AddToPipelineButton({
 export interface ScoreRowProps {
   thesisId: number;
   thesisName: string | null;
-  fit: number;
-  sellability: number;
-  confidence: number;
-  composite: number;
-  signals: ScoreSignal[];
+  result: DealScoreResult;
   computedAt: string;
 }
 
-const GROUP_LABELS: Record<string, string> = {
-  fit: "Buy-box fit",
-  sellability: "Likelihood to sell",
-  confidence: "Data confidence",
-};
-
-export function ScorePanel({ scores }: { scores: ScoreRowProps[] }) {
+export function ScorePanel({ scores, meta }: { scores: ScoreRowProps[]; meta?: RegistryMeta }) {
   const [selected, setSelected] = useState(0);
-  if (scores.length === 0) {
+  const withResult = scores.filter((s) => s.result);
+  if (withResult.length === 0) {
     return (
       <Card>
-        <CardHeader title="Scores" subtitle="Run a scan from a buy-box to score this company" />
+        <CardHeader
+          title="Deal score"
+          subtitle="Not scored under the current model yet — run a scan from a buy-box to (re)score this company"
+        />
       </Card>
     );
   }
-  const s = scores[Math.min(selected, scores.length - 1)];
-  const groups: ("fit" | "sellability" | "confidence")[] = ["fit", "sellability", "confidence"];
+  const s = withResult[Math.min(selected, withResult.length - 1)];
+  const r = s.result;
+  const gatesFirst = [...r.flags]; // already ordered gate > cap > warn by the engine
 
   return (
     <Card>
       <CardHeader
         title="Deal score"
-        subtitle={`Computed ${formatDateTime(s.computedAt)}`}
+        subtitle={`Computed ${formatDateTime(s.computedAt)} · framework v${r.frameworkVersion}`}
         action={
-          scores.length > 1 ? (
+          withResult.length > 1 ? (
             <Select value={selected} onChange={(e) => setSelected(Number(e.target.value))}>
-              {scores.map((row, i) => (
+              {withResult.map((row, i) => (
                 <option key={row.thesisId} value={i}>
                   {row.thesisName ?? `Thesis ${row.thesisId}`}
                 </option>
@@ -136,40 +133,56 @@ export function ScorePanel({ scores }: { scores: ScoreRowProps[] }) {
           )
         }
       />
-      <div className="flex items-center justify-around gap-2 border-b border-edge px-4 py-4">
-        <ScoreRing score={s.composite} size={64} label="Composite" />
-        <ScoreRing score={s.fit} size={52} label="Fit" />
-        <ScoreRing score={s.sellability} size={52} label="Sellability" />
-        <ScoreRing score={s.confidence} size={52} label="Confidence" />
-      </div>
-      <div className="flex flex-col gap-4 p-4">
-        {groups.map((g) => {
-          const signals = s.signals.filter((x) => x.group === g);
-          if (signals.length === 0) return null;
-          return (
-            <div key={g}>
-              <div className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-ink-faint">
-                {GROUP_LABELS[g]}
-              </div>
-              <ul className="flex flex-col gap-2">
-                {signals
-                  .sort((a, b) => b.weight - a.weight)
-                  .map((sig) => (
-                    <li key={sig.key} className="grid grid-cols-[130px_56px_1fr] items-center gap-3">
-                      <span className="truncate text-xs text-ink-dim" title={sig.label}>
-                        {sig.label}
-                        {sig.estimated ? <span className="text-gold"> ~</span> : null}
-                      </span>
-                      <MiniBar value={sig.score} />
-                      <span className="truncate text-xs text-ink-faint" title={sig.evidence}>
-                        {sig.evidence}
-                      </span>
-                    </li>
-                  ))}
-              </ul>
+
+      <div className="flex flex-wrap items-center justify-around gap-3 border-b border-edge px-4 py-4">
+        {r.dealScore !== undefined ? (
+          <div className="flex flex-col items-center gap-1">
+            <ScoreRing score={r.dealScore} size={64} label={`DealScore · tier ${r.tier}`} />
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-1 px-3">
+            <span className="text-2xl font-bold text-ink-faint">—</span>
+            <span className="text-[10px] uppercase tracking-wider text-ink-faint">No composite</span>
+          </div>
+        )}
+        {r.dimensions.map((d) =>
+          d.score !== undefined ? (
+            <ScoreRing key={d.id} score={d.score} size={52} label={d.label} />
+          ) : (
+            <div key={d.id} className="flex flex-col items-center gap-1 px-2">
+              <span className="text-lg font-semibold text-ink-faint">—</span>
+              <span className="text-[10px] uppercase tracking-wider text-ink-faint">{d.label}</span>
             </div>
-          );
-        })}
+          ),
+        )}
+        <div className="flex flex-col items-center gap-1" title="DataConfidence multiplies the composite (0.5 + 0.5·DC)">
+          <span className="tnum text-lg font-semibold text-ink">{r.dataConfidence.toFixed(2)}</span>
+          <ConfidenceIndicator dc={r.dataConfidence} />
+          <span className="text-[10px] uppercase tracking-wider text-ink-faint">DataConfidence</span>
+        </div>
+      </div>
+
+      {(r.status !== "ranked" || gatesFirst.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-edge px-4 py-2.5">
+          <StatusBadge status={r.status} reason={r.statusReason} />
+          {r.statusReason ? <span className="text-[11px] text-ink-faint">{r.statusReason}</span> : null}
+          {gatesFirst.map((f, i) => (
+            <FlagChip key={`${f.id}-${i}`} flag={f} />
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-4 p-4">
+        {/* U2 levels 2–4: dimension → pillar → factor → §7.5 evidence detail. */}
+        <EvidenceTree result={r} meta={meta} />
+        {r.dealScore !== undefined && r.dealScoreRaw !== undefined ? (
+          <div className="tnum border-t border-edge pt-2 text-[11px] text-ink-faint">
+            Composite {r.dealScoreRaw.toFixed(1)} × (0.5 + 0.5 × DC {r.dataConfidence.toFixed(2)} ={" "}
+            ×{dcMultiplier(r.dataConfidence).toFixed(2)}) = {r.dealScore} — thesis weights AQ{" "}
+            {(r.dimensions[0]?.weight ?? 0) * 100}% · CP {(r.dimensions[1]?.weight ?? 0) * 100}% · SO{" "}
+            {(r.dimensions[2]?.weight ?? 0) * 100}%
+          </div>
+        ) : null}
       </div>
     </Card>
   );
@@ -278,7 +291,26 @@ export function AiWorkspace({
               </pre>
             ) : (
               <div className="doc">
-                <ReactMarkdown>{current.content}</ReactMarkdown>
+                <ReactMarkdown
+                  components={{
+                    // Security charter §6.4: a remote image in AI output is a
+                    // zero-click exfiltration beacon — never auto-load.
+                    img: ({ src, alt }) => (
+                      <span className="rounded bg-panel2 px-1.5 py-0.5 text-[11px] text-ink-faint">
+                        [image not loaded: {typeof src === "string" ? src : (alt ?? "unknown")}]
+                      </span>
+                    ),
+                    // §6.4: links in AI output show their full target.
+                    a: ({ href, children }) => (
+                      <a href={href} target="_blank" rel="noopener noreferrer">
+                        {children}
+                        <span className="text-ink-faint"> ({href})</span>
+                      </a>
+                    ),
+                  }}
+                >
+                  {current.content}
+                </ReactMarkdown>
               </div>
             )}
             <div className="mt-4 border-t border-edge pt-2 text-[11px] text-ink-faint">
@@ -329,21 +361,28 @@ export function DealCalculator({
     [profit, multiple, bankPct, notePct, rate, growth],
   );
 
-  const out = [
+  // DSCR < 1.3 is an engine warning (ma-domain sanity rule) — warm color earned.
+  const dscrWarning = Number.isFinite(deal.dscr) && deal.dscr < 1.3;
+  const out: { label: string; value: string; strong?: boolean; warn?: boolean }[] = [
     { label: "Purchase price", value: formatMoney(deal.price) },
     { label: "Equity check", value: formatMoney(deal.equity), strong: true },
     { label: "Bank debt / seller note", value: `${formatMoney(deal.bankDebt)} / ${formatMoney(deal.sellerNote)}` },
     { label: "Year-1 debt service", value: formatMoney(deal.annualDebtService) },
-    { label: "DSCR", value: Number.isFinite(deal.dscr) ? `${deal.dscr.toFixed(2)}×` : "∞" },
+    {
+      label: dscrWarning ? "DSCR — below 1.3 safety floor" : "DSCR",
+      value: Number.isFinite(deal.dscr) ? `${deal.dscr.toFixed(2)}×` : "∞",
+      warn: dscrWarning,
+    },
     {
       label: "Cash-on-cash (yr 1)",
-      value: Number.isFinite(deal.cashOnCashReturn) ? `${(deal.cashOnCashReturn * 100).toFixed(0)}%` : "∞",
+      // Percentages carry one decimal (ux charter §4.5).
+      value: Number.isFinite(deal.cashOnCashReturn) ? `${(deal.cashOnCashReturn * 100).toFixed(1)}%` : "∞",
     },
     { label: "Equity at exit (5y)", value: formatMoney(deal.equityAtExit) },
     {
       label: "MOIC / IRR",
       value: `${Number.isFinite(deal.moic) ? deal.moic.toFixed(1) : "∞"}× / ${
-        deal.irr !== null ? `${(deal.irr * 100).toFixed(0)}%` : "n/a"
+        deal.irr !== null ? `${(deal.irr * 100).toFixed(1)}%` : "—"
       }`,
       strong: true,
     },
@@ -386,8 +425,15 @@ export function DealCalculator({
       <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-edge px-4 py-3">
         {out.map((o) => (
           <div key={o.label} className="flex items-baseline justify-between gap-2">
-            <span className="text-[11px] text-ink-faint">{o.label}</span>
-            <span className={cn("tnum text-xs", o.strong ? "font-semibold text-accent" : "text-ink")}>{o.value}</span>
+            <span className={cn("text-[11px]", o.warn ? "text-gold" : "text-ink-faint")}>{o.label}</span>
+            <span
+              className={cn(
+                "tnum text-xs",
+                o.warn ? "font-semibold text-gold" : o.strong ? "font-semibold text-accent" : "text-ink",
+              )}
+            >
+              {o.value}
+            </span>
           </div>
         ))}
       </div>

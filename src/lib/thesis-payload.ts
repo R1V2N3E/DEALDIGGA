@@ -1,4 +1,4 @@
-import { DEFAULT_WEIGHTS } from "@/lib/types";
+import { DEFAULT_DIMENSION_WEIGHTS } from "@/lib/types";
 
 /** Wire payload for creating/updating a thesis via the API. */
 export interface ThesisPayload {
@@ -16,7 +16,8 @@ export interface ThesisPayload {
   minCompanyAgeYears?: number | null;
   ownerAgeMin?: number | null;
   maxMultiple?: number | null;
-  weights?: { fit: number; sellability: number; confidence: number };
+  /** DealScore dimension weights (framework §7.1). */
+  weights?: { aq: number; cp: number; so: number };
   active?: boolean;
 }
 
@@ -36,9 +37,57 @@ export function fullThesisValues(body: ThesisPayload) {
     minCompanyAgeYears: body.minCompanyAgeYears ?? null,
     ownerAgeMin: body.ownerAgeMin ?? null,
     maxMultiple: body.maxMultiple ?? null,
-    weightsJson: JSON.stringify(body.weights ?? DEFAULT_WEIGHTS),
+    weightsJson: JSON.stringify(body.weights ?? DEFAULT_DIMENSION_WEIGHTS),
     active: body.active ?? true,
   };
+}
+
+function sameSet(a: string[] | undefined, b: string[] | undefined): boolean {
+  const sa = new Set(a ?? []);
+  const sb = new Set(b ?? []);
+  return sa.size === sb.size && [...sa].every((v) => sb.has(v));
+}
+
+function sameNum(a: number | null | undefined, b: number | null | undefined): boolean {
+  const na = a ?? null;
+  const nb = b ?? null;
+  if (na === null || nb === null) return na === nb;
+  return Math.abs(na - nb) < 1e-9;
+}
+
+/**
+ * True when an edit touches scoring inputs — gates, thresholds, matching
+ * scope, or dimension weights. Drives the ux charter §1.2 re-score-impact
+ * confirmation ("re-scores N companies"); name/description/active edits
+ * do not trigger it.
+ */
+export function affectsScoring(before: ThesisPayload, after: ThesisPayload): boolean {
+  if (!sameSet(before.countries, after.countries)) return true;
+  if (!sameSet(before.naceCodes, after.naceCodes)) return true;
+  if (!sameSet(before.keywords, after.keywords)) return true;
+  const nums: (keyof ThesisPayload)[] = [
+    "employeesMin",
+    "employeesMax",
+    "profitMinEur",
+    "profitMaxEur",
+    "revenueMinEur",
+    "revenueMaxEur",
+    "minCompanyAgeYears",
+    "ownerAgeMin",
+    "maxMultiple",
+  ];
+  for (const key of nums) {
+    if (!sameNum(before[key] as number | null | undefined, after[key] as number | null | undefined)) {
+      return true;
+    }
+  }
+  const wa = before.weights;
+  const wb = after.weights;
+  if (Boolean(wa) !== Boolean(wb)) return true;
+  if (wa && wb) {
+    if (!sameNum(wa.aq, wb.aq) || !sameNum(wa.cp, wb.cp) || !sameNum(wa.so, wb.so)) return true;
+  }
+  return false;
 }
 
 /** Only the columns present in the payload, for PATCH semantics. */

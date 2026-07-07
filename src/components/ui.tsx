@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ComponentProps, ReactNode, SelectHTMLAttributes } from "react";
 
 export function cn(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -12,9 +12,8 @@ export function Button({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
   const styles: Record<ButtonVariant, string> = {
-    primary:
-      "bg-accent-dim/90 text-[#03130c] font-semibold hover:bg-accent border border-accent-dim",
-    outline: "border border-edge2 text-ink hover:bg-panel2 hover:border-white/20",
+    primary: "bg-accent text-app font-semibold hover:bg-accent-dim border border-accent-dim",
+    outline: "border border-edge2 text-ink hover:bg-panel2",
     ghost: "text-ink-dim hover:text-ink hover:bg-panel2",
     danger: "border border-rose2/40 text-rose2 hover:bg-rose2/10",
   };
@@ -63,17 +62,20 @@ export function Badge({
   className,
   children,
 }: {
-  tone?: "neutral" | "green" | "amber" | "sky" | "rose" | "violet";
+  tone?: "neutral" | "green" | "amber" | "sky" | "rose";
   className?: string;
   children: ReactNode;
 }) {
+  // amber/rose are the charter §4.4 risk band — engine-detected warnings and
+  // errors only, never decorative. green = positive/live status (cool band).
+  // (An unused raw-palette `violet` tone was removed in R-05 — §6.6 bans
+  // one-off colors; reintroduce only as a semantic token if ever needed.)
   const tones = {
     neutral: "bg-panel2 text-ink-dim border-edge2",
-    green: "bg-accent/10 text-accent border-accent/30",
+    green: "bg-positive/10 text-positive border-positive/30",
     amber: "bg-gold/10 text-gold border-gold/30",
     sky: "bg-sky2/10 text-sky2 border-sky2/30",
     rose: "bg-rose2/10 text-rose2 border-rose2/30",
-    violet: "bg-violet-400/10 text-violet-300 border-violet-400/30",
   };
   return (
     <span
@@ -88,7 +90,7 @@ export function Badge({
   );
 }
 
-export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...props }: ComponentProps<"input">) {
   return (
     <input
       className={cn(
@@ -165,10 +167,10 @@ export function StatCard({
 }) {
   const bar =
     accent === "green"
-      ? "bg-accent"
+      ? "bg-positive"
       : accent === "sky"
         ? "bg-sky2"
-        : accent === "gold"
+        : accent === "gold" // risk-warning band: engine warnings only
           ? "bg-gold"
           : "bg-edge2";
   return (

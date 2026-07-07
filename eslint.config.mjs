@@ -8,6 +8,7 @@ const eslintConfig = defineConfig([
   globalIgnores([
     "node_modules/**",
     ".next/**",
+    ".next-verify/**",
     "out/**",
     "build/**",
     "drizzle/**",

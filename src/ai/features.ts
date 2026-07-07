@@ -1,9 +1,9 @@
 import type { DB } from "@/db";
-import type { BuyBox, NormalizedCompany, ScoreResult } from "@/lib/types";
+import type { BuyBox, DealScoreResult, NormalizedCompany } from "@/lib/types";
 import { computeDeal, DEFAULT_DEAL_ASSUMPTIONS } from "@/lib/valuation";
 import { formatMoney } from "@/lib/format";
 import { INDUSTRY_PACKS } from "@/lib/nace";
-import { resolveAi } from "./providers";
+import { aiMaySendConfidential, resolveAi } from "./providers";
 import { extractFacts, factsForPrompt, type CompanyFacts } from "./context";
 
 /**
@@ -23,7 +23,7 @@ const eur = (n: number | undefined) => (n === undefined ? "n/a" : formatMoney(n,
 
 // ---------------------------------------------------------------- dossier
 
-function deterministicDossier(facts: CompanyFacts, score?: ScoreResult, buyBox?: BuyBox): string {
+function deterministicDossier(facts: CompanyFacts, score?: DealScoreResult, buyBox?: BuyBox): string {
   const lines: string[] = [];
   const profitBasis = facts.profitEur ?? facts.estimate
     ? facts.profitEur ?? (facts.estimate ? (facts.estimate.netIncomeLowEur + facts.estimate.netIncomeHighEur) / 2 : undefined)
@@ -99,11 +99,13 @@ function deterministicDossier(facts: CompanyFacts, score?: ScoreResult, buyBox?:
     lines.push(`No officer data on record yet — run Enrich to pull registry leadership data.`);
   }
   if (score) {
-    const sell = score.signals.filter((s) => s.group === "sellability").sort((a, b) => b.score - a.score);
-    if (sell.length > 0) {
+    const cp = score.factors
+      .filter((f) => f.dimension === "cp")
+      .sort((a, b) => b.score - a.score);
+    if (cp.length > 0) {
       lines.push("");
-      lines.push(`Strongest sellability evidence:`);
-      for (const s of sell.slice(0, 3)) lines.push(`- ${s.evidence} _(scores ${Math.round(s.score)}/100)_`);
+      lines.push(`Strongest close-probability evidence:`);
+      for (const f of cp.slice(0, 3)) lines.push(`- ${f.reason} _(scores ${Math.round(f.score)}/100)_`);
     }
   }
   lines.push("");
@@ -136,8 +138,14 @@ function deterministicDossier(facts: CompanyFacts, score?: ScoreResult, buyBox?:
   const risks: string[] = [];
   if (isEstimate || facts.financialYears.length === 0) risks.push("- Financials unverified — obtain 3 years of accounts + current trading.");
   if (score) {
-    for (const s of score.signals.filter((x) => x.group === "fit" && x.score < 50).slice(0, 3)) {
-      risks.push(`- Weak fit signal: ${s.evidence}`);
+    for (const f of score.flags.filter((x) => x.severity !== "warn").slice(0, 3)) {
+      risks.push(`- ${f.severity === "gate" ? "Disqualifier" : "Score cap"}: ${f.detail}`);
+    }
+    for (const f of score.factors
+      .filter((x) => x.dimension === "aq" && x.score < 50)
+      .sort((a, b) => a.score - b.score)
+      .slice(0, 3)) {
+      risks.push(`- Weak quality signal: ${f.reason}`);
     }
   }
   risks.push("- Customer concentration, key-person dependency and contract terms are not visible in registry data — first-call questions.");
@@ -158,7 +166,7 @@ function deterministicDossier(facts: CompanyFacts, score?: ScoreResult, buyBox?:
 export async function generateDossier(
   db: DB,
   nc: NormalizedCompany,
-  score?: ScoreResult,
+  score?: DealScoreResult,
   buyBox?: BuyBox,
 ): Promise<GeneratedDoc> {
   const client = resolveAi(db);
@@ -176,8 +184,11 @@ Write a concise acquisition dossier in Markdown. Use ONLY the facts provided; ne
 names or history. Where data is missing, say so and pose it as a diligence question. Structure:
 Snapshot, Financial picture, Succession & sellability, Indicative valuation & structure,
 Risks & open questions, Suggested next steps. Be specific and practical; keep it under 700 words.`;
+  // Charter §6.3: buy-box parameters are confidential-class — external
+  // providers only see them behind the explicit opt-in gate.
+  const includeBuyBox = buyBox !== undefined && aiMaySendConfidential(db);
   const user = `Company facts and scoring evidence (JSON):\n${factsForPrompt(facts, score)}\n\nBuy-box context: ${
-    buyBox ? JSON.stringify(buyBox) : "none provided"
+    includeBuyBox ? JSON.stringify(buyBox) : "none provided"
   }`;
   const content = await client.complete({ system, user, maxTokens: 2400 });
   return { content, provider: client.id, model: client.label, live: true };
@@ -219,7 +230,7 @@ function deterministicLetter(facts: CompanyFacts): string {
   ].join("\n");
 }
 
-export async function generateLetter(db: DB, nc: NormalizedCompany, score?: ScoreResult): Promise<GeneratedDoc> {
+export async function generateLetter(db: DB, nc: NormalizedCompany, score?: DealScoreResult): Promise<GeneratedDoc> {
   const client = resolveAi(db);
   const facts = extractFacts(nc);
   if (!client.live) {

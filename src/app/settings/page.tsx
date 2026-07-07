@@ -1,9 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, Cpu, Database, Globe2 } from "lucide-react";
+import { BookOpen, Cpu, Database, Globe2, Moon, Sun } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Input, Label, Select, Spinner, cn } from "@/components/ui";
+import { useConfirm } from "@/components/confirm-dialog";
 import { countryFlag } from "@/lib/format";
+import { setTheme, type Theme } from "@/lib/theme";
+import { useAppliedTheme } from "@/components/theme-sync";
 
 interface AiStatus {
   provider: string;
@@ -34,29 +37,65 @@ export default function SettingsPage() {
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // Applied theme, live from <html data-theme> (settings/palette/KV-sync
+  // all funnel through it) — the Appearance control never holds a copy.
+  const theme = useAppliedTheme();
+  const [themeNote, setThemeNote] = useState<"saved" | "local-only" | null>(null);
+  const { confirm, confirmDialog } = useConfirm();
+
+  const applySettings = useCallback((d: SettingsData) => {
+    setData(d);
+    // The theme is owned by the Appearance control (applies immediately),
+    // never by the form's Save — keep it out of the form payload.
+    const formSettings = { ...d.settings };
+    delete formSettings.theme;
+    setForm(formSettings);
+  }, []);
 
   const load = useCallback(async () => {
     const res = await fetch("/api/settings");
     const d = (await res.json()) as SettingsData;
-    setData(d);
-    setForm(d.settings);
-  }, []);
+    applySettings(d);
+  }, [applySettings]);
 
   useEffect(() => {
     fetch("/api/settings")
       .then((r) => r.json())
-      .then((d: SettingsData) => {
-        setData(d);
-        setForm(d.settings);
-      })
+      .then((d: SettingsData) => applySettings(d))
       .catch(() => {});
     fetch("/api/connectors")
       .then((r) => r.json())
       .then((d: { connectors: ConnectorInfo[] }) => setConnectors(d.connectors))
       .catch(() => setConnectors([]));
-  }, []);
+  }, [applySettings]);
+
+  // Applies instantly (trivially reversible); persistence reported honestly.
+  async function pickTheme(next: Theme) {
+    if (next === theme) return;
+    setThemeNote(null);
+    const persisted = await setTheme(next);
+    setThemeNote(persisted ? "saved" : "local-only");
+  }
 
   async function save() {
+    // §1.2-class guard: widening data egress (security charter §6.3) is
+    // consequential — confirm before enabling, never on disabling.
+    const wasOn = (data?.settings.ai_send_confidential ?? "false") === "true";
+    if (!wasOn && form.ai_send_confidential === "true") {
+      const res = await confirm({
+        title: "Send confidential data to external LLMs?",
+        body: (
+          <>
+            Buy-box parameters — your financial thresholds, target criteria and succession
+            profile — will be included in prompts sent to your configured external provider.
+            Company registry data is public either way. The change is audit-logged; the local
+            deterministic fallback is unaffected. You can switch this off again at any time.
+          </>
+        ),
+        actionLabel: "Enable external egress",
+      });
+      if (!res.confirmed) return;
+    }
     setSaving(true);
     setSaved(false);
     try {
@@ -90,7 +129,7 @@ export default function SettingsPage() {
           subtitle={data?.ai.detail ?? "…"}
           action={
             data ? (
-              <Badge tone={data.ai.live ? "green" : "amber"}>{data.ai.live ? "live LLM" : "fallback"}</Badge>
+              <Badge tone={data.ai.live ? "green" : "neutral"}>{data.ai.live ? "live LLM" : "fallback"}</Badge>
             ) : undefined
           }
         />
@@ -155,6 +194,23 @@ export default function SettingsPage() {
               onChange={(e) => setForm({ ...form, anthropic_model: e.target.value })}
             />
           </div>
+          <div className="md:col-span-2">
+            <label className="flex items-start gap-2 text-xs text-ink-dim">
+              <input
+                type="checkbox"
+                className="mt-0.5 accent-accent"
+                checked={form.ai_send_confidential === "true"}
+                onChange={(e) =>
+                  setForm({ ...form, ai_send_confidential: e.target.checked ? "true" : "false" })
+                }
+              />
+              <span>
+                <span className="font-medium text-ink">Send confidential data to external LLMs</span> — include
+                buy-box/thesis parameters in prompts to your configured provider. Off by default; toggling is
+                audit-logged. The local deterministic fallback always uses everything.
+              </span>
+            </label>
+          </div>
         </div>
         <div className="flex items-center gap-3 border-t border-edge px-4 py-3">
           <Button variant="primary" onClick={save} disabled={saving}>
@@ -187,7 +243,7 @@ export default function SettingsPage() {
                 <span
                   className={cn(
                     "mt-1 size-2 shrink-0 rounded-full",
-                    c.health.ok ? "bg-accent shadow-[0_0_6px_#34d399]" : "bg-rose2",
+                    c.health.ok ? "bg-positive" : "bg-rose2",
                   )}
                   title={c.health.detail}
                 />
@@ -206,7 +262,7 @@ export default function SettingsPage() {
                     <a
                       href={c.docsUrl}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="ml-1 inline-flex items-center gap-1 text-[11px] text-sky2 hover:underline"
                     >
                       <BookOpen size={11} /> docs
@@ -218,6 +274,58 @@ export default function SettingsPage() {
             ))}
           </ul>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2">
+              <Sun size={15} /> Appearance
+            </span>
+          }
+          subtitle="Dark is the default; your choice persists across sessions (ux charter §4.1)"
+        />
+        <div className="flex flex-wrap items-center gap-3 p-4">
+          <div
+            role="group"
+            aria-label="Theme"
+            className="inline-flex rounded-md border border-edge2 bg-panel2/40 p-0.5"
+          >
+            {(
+              [
+                { value: "dark", label: "Dark", icon: Moon },
+                { value: "light", label: "Light", icon: Sun },
+              ] as const
+            ).map(({ value, label, icon: Icon }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={theme === value}
+                onClick={() => pickTheme(value)}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-sm px-3 py-1 text-sm outline-offset-2 focus-visible:outline focus-visible:outline-accent",
+                  theme === value
+                    ? "bg-panel text-ink shadow-pop"
+                    : "text-ink-dim hover:text-ink",
+                )}
+              >
+                <Icon size={13} aria-hidden /> {label}
+              </button>
+            ))}
+          </div>
+          {themeNote === "saved" ? (
+            <span className="text-xs text-accent">Saved.</span>
+          ) : themeNote === "local-only" ? (
+            // Persistence failure is an error state — red per §4.4.
+            <span className="text-xs text-flag-gate">
+              Applied for this session — persisting to settings failed.
+            </span>
+          ) : (
+            <span className="text-[11px] text-ink-faint">
+              Also in the command palette: “Toggle theme”.
+            </span>
+          )}
+        </div>
       </Card>
 
       <Card>
@@ -244,6 +352,8 @@ export default function SettingsPage() {
           </p>
         </div>
       </Card>
+
+      {confirmDialog}
     </div>
   );
 }

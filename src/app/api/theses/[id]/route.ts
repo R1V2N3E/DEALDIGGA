@@ -2,8 +2,11 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb, nowIso, schema } from "@/db";
 import { partialThesisValues, type ThesisPayload } from "@/lib/thesis-payload";
+import { requireSameOrigin } from "@/lib/security";
 
 export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   const existing = db.select().from(schema.theses).where(eq(schema.theses.id, Number(id))).get();
@@ -22,7 +25,9 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   return NextResponse.json({ thesis: row });
 }
 
-export async function DELETE(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const { id } = await ctx.params;
   const db = getDb();
   db.delete(schema.theses).where(eq(schema.theses.id, Number(id))).run();

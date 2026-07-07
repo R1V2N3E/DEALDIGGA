@@ -1,34 +1,119 @@
 @import "tailwindcss";
 
-@theme {
-  --color-app: #0a0e14;
-  --color-panel: #10161f;
-  --color-panel2: #161e29;
-  --color-panel3: #1d2733;
-  --color-edge: rgb(255 255 255 / 0.07);
-  --color-edge2: rgb(255 255 255 / 0.13);
-  --color-ink: #e7edf5;
-  --color-ink-dim: #8b98a9;
-  --color-ink-faint: #5b6878;
-  --color-accent: #34d399;
-  --color-accent-dim: #10b981;
-  --color-gold: #fbbf24;
-  --color-sky2: #38bdf8;
-  --color-rose2: #fb7185;
+/*
+ * Theming per ux-design-charter §4.1: raw values live on :root (dark default)
+ * and are overridden under [data-theme="light"]; @theme inline maps them to
+ * Tailwind utilities. The data-theme attribute on <html> is the single source
+ * of truth: layout.tsx renders the dark default and an inline boot script
+ * applies the persisted choice before first paint (src/lib/theme.ts); the
+ * settings KV (`theme`) is the durable store. Color values are the charter
+ * §4.4 tokens. Tests in tests/theme.test.ts enforce that both theme blocks
+ * define the same token set and that text tokens meet WCAG AA on their
+ * surfaces (§4.4 accessibility clause).
+ */
+:root {
+  color-scheme: dark;
+  --bg-base: #09090b;
+  --surface-1: #18181b;
+  --surface-2: #27272a;
+  --border-subtle: #27272a;
+  --border-strong: #3f3f46;
+  --fg: #fafafa;
+  --fg-muted: #a1a1aa;
+  --fg-faint: #71717a;
+  --accent: #60a5fa;
+  --accent-pressed: #3b82f6;
+  /* Score tier ramp (§4.4) — cooling emerald → neutral; never warm. */
+  --tier-a: #34d399;
+  --tier-b: #2dd4bf;
+  --tier-c: #38bdf8;
+  --tier-d: #a1a1aa;
+  /* Positive/live status shares the tier-A emerald (cool band). */
+  --positive: #34d399;
+  /* Risk band — reserved exclusively for engine-detected risk + errors. */
+  --risk-gate: #f87171;
+  --risk-cap: #fb923c;
+  --risk-warn: #fbbf24;
+  --selection: rgb(96 165 250 / 0.3);
+  /* Modal/drawer backdrop — the only sanctioned full-screen dimmer. */
+  --overlay: rgb(0 0 0 / 0.5);
+  --shadow-1: 0 4px 12px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 8px 30px rgb(0 0 0 / 0.5);
+}
+
+/*
+ * Light theme. Surfaces, borders, fg, selection and shadows are the exact
+ * §4.4 values. The colored *text* tokens (tier ramp, risk band, accent,
+ * muted/faint ink) deviate from the §4.4 table by one Tailwind ramp step
+ * darker (two for cap/warn) because the table's light values fail the
+ * charter's own accessibility clause (§4.4: text ≥4.5:1) on white surfaces
+ * and on the 10%-self-tint chip fills — e.g. warn #d97706 ≈ 3.0:1 and
+ * tier-A #059669 ≈ 3.8:1 on #ffffff. Hue identity (emerald/teal/sky/zinc
+ * tiers; red/orange/amber risk; blue accent) is preserved per the §4.4
+ * semantic rules; tests/theme.test.ts asserts the computed ratios.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #ffffff;
+  --surface-1: #fafafa;
+  --surface-2: #f4f4f5;
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --fg: #18181b;
+  --fg-muted: #64646c; /* §4.4 #71717a is 4.4:1 on surface-2 popovers */
+  --fg-faint: #84848d; /* §4.4 #a1a1aa is 2.3:1; meta tier holds ≥3:1 */
+  --accent: #1d4ed8; /* §4.4 #2563eb is 4.3:1 as active-nav text on its tint */
+  --accent-pressed: #1e40af;
+  --tier-a: #047857; /* §4.4 #059669 is 3.8:1 on white */
+  --tier-b: #0f766e; /* §4.4 #0d9488 is 3.7:1 on white */
+  --tier-c: #0369a1; /* §4.4 #0284c7 is 4.1:1 on white */
+  --tier-d: #64646c; /* §4.4 #71717a is 4.4:1 on surface-2 chips */
+  --positive: #047857;
+  --risk-gate: #b91c1c; /* §4.4 #dc2626 is 4.4:1 on surface-2 */
+  --risk-cap: #9a3412; /* §4.4 #ea580c is 3.6:1 on white, 3.0 on chip tint */
+  --risk-warn: #92400e; /* §4.4 #d97706 is 3.0:1 on white, 2.8 on chip tint */
+  --selection: rgb(37 99 235 / 0.2);
+  --overlay: rgb(0 0 0 / 0.35);
+  --shadow-1: 0 4px 12px rgb(0 0 0 / 0.1);
+  --shadow-2: 0 8px 30px rgb(0 0 0 / 0.18);
+}
+
+@theme inline {
+  --color-app: var(--bg-base);
+  --color-panel: var(--surface-1);
+  --color-panel2: var(--surface-2);
+  --color-panel3: var(--surface-2);
+  --color-edge: var(--border-subtle);
+  --color-edge2: var(--border-strong);
+  --color-ink: var(--fg);
+  --color-ink-dim: var(--fg-muted);
+  --color-ink-faint: var(--fg-faint);
+  --color-accent: var(--accent);
+  --color-accent-dim: var(--accent-pressed);
+  --color-tier-a: var(--tier-a);
+  --color-tier-b: var(--tier-b);
+  --color-tier-c: var(--tier-c);
+  --color-tier-d: var(--tier-d);
+  --color-positive: var(--positive);
+  /* Engine flag severities (§4.4 risk band): gate > cap > warn. */
+  --color-flag-gate: var(--risk-gate);
+  --color-flag-cap: var(--risk-cap);
+  --color-flag-warn: var(--risk-warn);
+  /* Legacy utility names kept; values are the charter risk band. */
+  --color-gold: var(--risk-warn);
+  --color-sky2: var(--tier-c);
+  --color-rose2: var(--risk-gate);
+  /* Backdrop dimmer behind modals/drawers (palette, confirm, filter drawer). */
+  --color-scrim: var(--overlay);
+  --shadow-pop: var(--shadow-1);
+  --shadow-modal: var(--shadow-2);
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-html {
-  color-scheme: dark;
-}
-
 body {
-  background:
-    radial-gradient(1200px 500px at 85% -10%, rgb(52 211 153 / 0.06), transparent 60%),
-    radial-gradient(900px 400px at -10% 0%, rgb(56 189 248 / 0.05), transparent 55%),
-    var(--color-app);
-  color: var(--color-ink);
+  background: var(--bg-base);
+  color: var(--fg);
   font-family: var(--font-sans);
 }
 
@@ -37,7 +122,7 @@ body {
 }
 
 ::selection {
-  background: rgb(52 211 153 / 0.25);
+  background: var(--selection);
 }
 
 *::-webkit-scrollbar {
@@ -45,7 +130,7 @@ body {
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 0.12);
+  background: var(--border-strong);
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: content-box;
@@ -54,11 +139,41 @@ body {
   background: transparent;
 }
 
+/*
+ * DataTable row states (ux charter §3). Row backgrounds are computed as
+ * opaque colors (color-mix over surface tokens) so the sticky company
+ * column can inherit them and stay opaque while scrolling horizontally.
+ */
+.dt-rowline {
+  background: var(--surface-1);
+}
+.dt-rowline:hover {
+  background: color-mix(in srgb, var(--fg) 4%, var(--surface-1));
+}
+.dt-row[data-selected] .dt-rowline {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-1));
+}
+.dt-row[data-focused] .dt-rowline {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--fg) 3%, var(--surface-1));
+}
+.dt-row[data-focused][data-selected] .dt-rowline {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-1));
+}
+.dt-rowline .dt-sticky {
+  background: inherit;
+}
+/* Rows are transform-positioned (own stacking contexts): lift a row above
+ * its later siblings while one of its evidence popovers is open. */
+.dt-row:has(details[open]) {
+  z-index: 40;
+}
+
 /* Markdown document styling (dossiers) */
 .doc {
   line-height: 1.65;
   font-size: 0.9rem;
-  color: var(--color-ink);
+  color: var(--fg);
 }
 .doc h1 {
   font-size: 1.25rem;
@@ -67,10 +182,9 @@ body {
   letter-spacing: -0.01em;
 }
 .doc h2 {
-  font-size: 0.95rem;
   font-weight: 600;
   margin: 1.4rem 0 0.5rem;
-  color: var(--color-accent);
+  color: var(--accent);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   font-size: 0.78rem;
@@ -102,34 +216,34 @@ body {
 }
 .doc th,
 .doc td {
-  border: 1px solid var(--color-edge2);
+  border: 1px solid var(--border-strong);
   padding: 0.35rem 0.6rem;
   text-align: left;
 }
 .doc th {
-  background: var(--color-panel2);
+  background: var(--surface-2);
   font-weight: 600;
 }
 .doc code {
   font-family: var(--font-mono);
   font-size: 0.85em;
-  background: var(--color-panel2);
+  background: var(--surface-2);
   padding: 0.1em 0.35em;
   border-radius: 4px;
 }
 .doc hr {
   border: 0;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--border-subtle);
   margin: 1rem 0;
 }
 .doc em {
-  color: var(--color-ink-dim);
+  color: var(--fg-muted);
 }
 .doc strong {
-  color: #fff;
+  color: var(--fg);
 }
 .doc a {
-  color: var(--color-sky2);
+  color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

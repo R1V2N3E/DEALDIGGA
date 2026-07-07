@@ -42,6 +42,12 @@ export const companies = sqliteTable(
     webCopyrightYear: integer("web_copyright_year"),
     webLastModified: text("web_last_modified"),
     webFetchedAt: text("web_fetched_at"),
+    /** Last full website enrichment scan (webscan), ISO. Internal class. */
+    webScannedAt: text("web_scanned_at"),
+    /** Last patent-register lookup (EPO LOD), ISO — set even when 0 matches. */
+    patentsScannedAt: text("patents_scanned_at"),
+    /** Last website-discovery lookup (e.g. ADEME RGE for FR), ISO — set even when nothing found. */
+    websiteLookupAt: text("website_lookup_at"),
     registryUrl: text("registry_url"),
     /** JSON: Record<fieldName, {source, ref, fetchedAt}> per-field provenance. */
     provJson: text("prov_json").notNull().default("{}"),
@@ -64,7 +70,8 @@ export const officers = sqliteTable(
     name: text("name").notNull(),
     role: text("role").notNull(),
     roleCode: text("role_code"),
-    birthDate: text("birth_date"),
+    /** Confidential (officer PII). Birth YEAR only — GDPR minimization, security charter §7.3.2/F7. */
+    birthYear: integer("birth_year"),
     active: integer("active", { mode: "boolean" }).notNull().default(true),
     source: text("source").notNull(),
     ref: text("ref").notNull(),
@@ -89,6 +96,17 @@ export const financials = sqliteTable(
     equity: real("equity"),
     totalAssets: real("total_assets"),
     debt: real("debt"),
+    /**
+     * Filed-ratio depth (public class, P1-05): sourced from official filing
+     * ratio datasets (e.g. FR ratios_inpi_bce). All nullable — present only
+     * when the filing publishes them.
+     */
+    equityRatioPct: real("equity_ratio_pct"), // autonomie financière, equity / balance-sheet total × 100
+    bfrPctRevenue: real("bfr_pct_revenue"), // working capital (BFR) / revenue × 100
+    receivableDays: real("receivable_days"), // DSO
+    inventoryDays: real("inventory_days"), // DIO
+    payableDays: real("payable_days"), // DPO
+    cafPctRevenue: real("caf_pct_revenue"), // cash flow (CAF) / revenue × 100
     source: text("source").notNull(),
     ref: text("ref").notNull(),
     fetchedAt: text("fetched_at").notNull(),
@@ -96,6 +114,72 @@ export const financials = sqliteTable(
   (t) => [
     uniqueIndex("financials_company_year_source_idx").on(t.companyId, t.year, t.source),
     index("financials_company_idx").on(t.companyId),
+  ],
+);
+
+/**
+ * Website-enrichment facts (P1-05). Internal class — derived signals from a
+ * company's own public website, one row per (company, signal key). Grounding
+ * per docs/ai-quality-charter.md: every row stores the deterministic
+ * extraction evidence — source URL(s) + text snippet(s) + retrieval date.
+ */
+export const webSignals = sqliteTable(
+  "web_signals",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    companyId: integer("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    /** Signal key, e.g. "certifications", "revenue_model", "export_orientation". */
+    key: text("key").notNull(),
+    /** Signal value: a ladder class or compact JSON (shape per key, documented in webscan-extract.ts). */
+    value: text("value").notNull(),
+    /** JSON {url, snippet}[] — extraction evidence (grounding contract). */
+    evidenceJson: text("evidence_json").notNull(),
+    fetchedAt: text("fetched_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("web_signals_company_key_idx").on(t.companyId, t.key),
+    index("web_signals_company_idx").on(t.companyId),
+  ],
+);
+
+/**
+ * Patent families matched to a company (P1-06). Public class — from the EPO
+ * Linked Open Data SPARQL endpoint (data.epo.org, CC-BY-compatible reuse).
+ * One row per (company, EP application). Rows exist ONLY for conservative
+ * exact matches (normalized applicant name + country); the applicant string
+ * as registered is stored as match evidence.
+ */
+export const patents = sqliteTable(
+  "patents",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    companyId: integer("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    /** EP application number, e.g. "13789337" (unique within EP). */
+    applicationNumber: text("application_number").notNull(),
+    /** Representative publication, e.g. "EP2914916 A1". */
+    publicationNumber: text("publication_number"),
+    filingDate: text("filing_date"),
+    /** Latest publication kind seen: B* kinds mean granted. */
+    granted: integer("granted", { mode: "boolean" }).notNull().default(false),
+    title: text("title"),
+    /** Primary CPC/IPC class, e.g. "F24H", when exposed. */
+    ipcClass: text("ipc_class"),
+    /** Applicant name exactly as registered at the EPO (match evidence). */
+    applicantName: text("applicant_name").notNull(),
+    applicantCountry: text("applicant_country"),
+    /** Entity-matching rule that attributed this row, e.g. "exact-normalized-name+country". */
+    matchMethod: text("match_method").notNull(),
+    source: text("source").notNull(),
+    ref: text("ref").notNull(),
+    fetchedAt: text("fetched_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("patents_company_application_idx").on(t.companyId, t.applicationNumber),
+    index("patents_company_idx").on(t.companyId),
   ],
 );
 
@@ -135,18 +219,45 @@ export const scores = sqliteTable(
     thesisId: integer("thesis_id")
       .notNull()
       .references(() => theses.id, { onDelete: "cascade" }),
-    fit: real("fit").notNull(),
-    sellability: real("sellability").notNull(),
-    confidence: real("confidence").notNull(),
-    composite: real("composite").notNull(),
-    /** JSON ScoreSignal[]. */
-    signalsJson: text("signals_json").notNull(),
+    /**
+     * Legacy fit/sellability/confidence model columns — nullable since the
+     * AQ/CP/SO migration; only rows not yet re-scored still carry values.
+     */
+    fit: real("fit"),
+    sellability: real("sellability"),
+    confidence: real("confidence"),
+    composite: real("composite"),
+    /** Legacy JSON ScoreSignal[] (old model); null on new-model rows. */
+    signalsJson: text("signals_json"),
+    // ---- canonical model (docs/evaluation-framework.md §7) ----
+    /** Dimension scores 0–100. */
+    aq: real("aq"),
+    cp: real("cp"),
+    so: real("so"),
+    /** DataConfidence 0–1, two decimals. */
+    dc: real("dc"),
+    /** Composite: dealScoreRaw × (0.5 + 0.5·DC), rounded. */
+    dealScore: real("deal_score"),
+    dealScoreRaw: real("deal_score_raw"),
+    /** Tier A/B/C/D (§7.3); null when not ranked. */
+    tier: text("tier"),
+    /** ranked | screened_out | disqualified | stand_out_fail | enrich. */
+    status: text("status"),
+    statusReason: text("status_reason"),
+    /** JSON ScoreFlag[] — gates, caps, warnings (§2.4). */
+    flagsJson: text("flags_json"),
+    /** JSON DealScoreResult — full §7.5 evidence tree for the UI. */
+    resultJson: text("result_json"),
+    frameworkVersion: text("framework_version"),
+    /** Thesis snapshot version (updatedAt) the score was computed under. */
+    thesisVersion: text("thesis_version"),
     computedAt: text("computed_at").notNull(),
   },
   (t) => [
     uniqueIndex("scores_company_thesis_idx").on(t.companyId, t.thesisId),
     index("scores_thesis_idx").on(t.thesisId),
     index("scores_composite_idx").on(t.composite),
+    index("scores_deal_score_idx").on(t.dealScore),
   ],
 );
 
@@ -227,3 +338,25 @@ export const settings = sqliteTable("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+/**
+ * Append-only audit trail (security charter §7.1). Internal class.
+ * App code inserts only — never updates or deletes rows. `detail` holds
+ * references (key names, counts, filters), never confidential payloads.
+ */
+export const auditLog = sqliteTable(
+  "audit_log",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    ts: text("ts").notNull(),
+    /** v1 single-user: always "local-operator"; team mode: user id. */
+    actor: text("actor").notNull().default("local-operator"),
+    /** e.g. settings_change | export | outreach_approval | erasure */
+    action: text("action").notNull(),
+    /** Object reference: settings key list, export id, company id... */
+    subject: text("subject"),
+    /** JSON detail: references only, no confidential values. */
+    detailJson: text("detail_json"),
+  },
+  (t) => [index("audit_log_ts_idx").on(t.ts)],
+);

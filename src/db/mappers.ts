@@ -1,24 +1,36 @@
 import type { InferSelectModel } from "drizzle-orm";
 import type {
   BuyBox,
+  CohortStats,
+  DimensionWeights,
   FinancialYear,
   NormalizedCompany,
   Officer,
+  PatentFamily,
   Provenance,
-  ScoreWeights,
+  WebFact,
+  WebFactKey,
 } from "@/lib/types";
-import { DEFAULT_WEIGHTS } from "@/lib/types";
-import type { companies, financials, officers, theses } from "./schema";
+import { DEFAULT_DIMENSION_WEIGHTS } from "@/lib/types";
+import type { companies, financials, officers, patents, theses, webSignals } from "./schema";
 
 export type CompanyRow = InferSelectModel<typeof companies>;
 export type OfficerRow = InferSelectModel<typeof officers>;
 export type FinancialRow = InferSelectModel<typeof financials>;
 export type ThesisRow = InferSelectModel<typeof theses>;
+export type WebSignalRow = InferSelectModel<typeof webSignals>;
+export type PatentRow = InferSelectModel<typeof patents>;
 
 export interface CompanyBundle {
   company: CompanyRow;
   officers: OfficerRow[];
   financials: FinancialRow[];
+  /** Website-enrichment facts (P1-05); optional — absent pre-enrichment. */
+  webSignals?: WebSignalRow[];
+  /** Matched EP patent applications (P1-06); optional — absent pre-scan. */
+  patents?: PatentRow[];
+  /** Derived registry-cohort stats (P1-06); optional. */
+  cohort?: CohortStats;
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -47,7 +59,7 @@ export function bundleToNormalized(bundle: CompanyBundle): NormalizedCompany {
     name: o.name,
     role: o.role,
     roleCode: o.roleCode ?? undefined,
-    birthDate: o.birthDate ?? undefined,
+    birthYear: o.birthYear ?? undefined,
     active: o.active,
   }));
 
@@ -122,6 +134,52 @@ export function bundleToNormalized(bundle: CompanyBundle): NormalizedCompany {
           fetchedAt: company.webFetchedAt,
         }
       : undefined,
+    webFacts:
+      bundle.webSignals && bundle.webSignals.length > 0
+        ? bundle.webSignals.map(
+            (row): WebFact => ({
+              key: row.key as WebFactKey,
+              value: row.value,
+              evidence: parseJson<{ url: string; snippet: string }[]>(row.evidenceJson, []),
+              fetchedAt: row.fetchedAt,
+            }),
+          )
+        : undefined,
+    // A recorded scan with zero rows is an OBSERVED ABSENCE (empty list);
+    // no patentsScannedAt means never conclusively scanned (undefined).
+    patents: company.patentsScannedAt
+      ? {
+          list: (bundle.patents ?? []).map(
+            (row): PatentFamily => ({
+              applicationNumber: row.applicationNumber,
+              publicationNumber: row.publicationNumber ?? undefined,
+              filingDate: row.filingDate ?? undefined,
+              granted: row.granted,
+              title: row.title ?? undefined,
+              ipcClass: row.ipcClass ?? undefined,
+              applicantName: row.applicantName,
+              applicantCountry: row.applicantCountry ?? undefined,
+              matchMethod: row.matchMethod,
+            }),
+          ),
+          prov: {
+            source: "epo-lod",
+            ref: bundle.patents?.[0]?.ref ?? "https://data.epo.org/linked-data/",
+            fetchedAt: company.patentsScannedAt,
+          },
+        }
+      : undefined,
+    cohort: bundle.cohort
+      ? {
+          value: bundle.cohort,
+          prov: {
+            source: "derived",
+            ref: `ingested-cohort:${bundle.cohort.cohortKey}`,
+            fetchedAt: `${bundle.cohort.computedAt}T00:00:00.000Z`,
+            method: "deterministic",
+          },
+        }
+      : undefined,
     registryUrl: company.registryUrl ?? undefined,
   };
 }
@@ -150,6 +208,12 @@ export function mergeFinancialRows(rows: FinancialRow[]): FinancialYear[] {
         equity: r.equity ?? undefined,
         totalAssets: r.totalAssets ?? undefined,
         debt: r.debt ?? undefined,
+        equityRatioPct: r.equityRatioPct ?? undefined,
+        bfrPctRevenue: r.bfrPctRevenue ?? undefined,
+        receivableDays: r.receivableDays ?? undefined,
+        inventoryDays: r.inventoryDays ?? undefined,
+        payableDays: r.payableDays ?? undefined,
+        cafPctRevenue: r.cafPctRevenue ?? undefined,
       });
     } else if (existing.currency === r.currency) {
       existing.revenue ??= r.revenue ?? undefined;
@@ -159,6 +223,12 @@ export function mergeFinancialRows(rows: FinancialRow[]): FinancialYear[] {
       existing.equity ??= r.equity ?? undefined;
       existing.totalAssets ??= r.totalAssets ?? undefined;
       existing.debt ??= r.debt ?? undefined;
+      existing.equityRatioPct ??= r.equityRatioPct ?? undefined;
+      existing.bfrPctRevenue ??= r.bfrPctRevenue ?? undefined;
+      existing.receivableDays ??= r.receivableDays ?? undefined;
+      existing.inventoryDays ??= r.inventoryDays ?? undefined;
+      existing.payableDays ??= r.payableDays ?? undefined;
+      existing.cafPctRevenue ??= r.cafPctRevenue ?? undefined;
     }
   }
   return [...byYear.values()].sort((a, b) => b.year - a.year);
@@ -178,6 +248,14 @@ export function thesisToBuyBox(row: ThesisRow): BuyBox {
     minCompanyAgeYears: row.minCompanyAgeYears ?? undefined,
     ownerAgeMin: row.ownerAgeMin ?? undefined,
     maxMultiple: row.maxMultiple ?? undefined,
-    weights: parseJson<ScoreWeights>(row.weightsJson, DEFAULT_WEIGHTS),
+    weights: normalizeWeights(parseJson<Partial<DimensionWeights>>(row.weightsJson, DEFAULT_DIMENSION_WEIGHTS)),
   };
+}
+
+/** Tolerate legacy/partial weights_json rows (pre-P1-02): fall back to §7.1 defaults. */
+function normalizeWeights(w: Partial<DimensionWeights>): DimensionWeights {
+  if (typeof w.aq === "number" && typeof w.cp === "number" && typeof w.so === "number") {
+    return { aq: w.aq, cp: w.cp, so: w.so };
+  }
+  return DEFAULT_DIMENSION_WEIGHTS;
 }

@@ -4,10 +4,11 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Crosshair, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Input, Label, Spinner, cn } from "@/components/ui";
+import { useConfirm } from "@/components/confirm-dialog";
 import { ScanButton } from "@/components/scan-button";
 import { INDUSTRY_PACKS } from "@/lib/nace";
 import { countryFlag, formatMoney } from "@/lib/format";
-import type { ThesisPayload } from "@/lib/thesis-payload";
+import { affectsScoring, type ThesisPayload } from "@/lib/thesis-payload";
 
 interface ThesisRow {
   id: number;
@@ -25,6 +26,8 @@ interface ThesisRow {
   maxMultiple: number | null;
   weightsJson: string;
   active: boolean;
+  /** Companies scored under this buy-box (drives §1.2 impact confirms). */
+  scoreCount: number;
 }
 
 const COUNTRIES = [
@@ -50,9 +53,10 @@ interface FormState {
   minAge: string;
   ownerAge: string;
   maxMultiple: string;
-  wFit: number;
-  wSell: number;
-  wConf: number;
+  /** DealScore dimension weights (framework §7.1), integer percentages. */
+  wAq: number;
+  wCp: number;
+  wSo: number;
 }
 
 const EMPTY_FORM: FormState = {
@@ -69,9 +73,9 @@ const EMPTY_FORM: FormState = {
   minAge: "10",
   ownerAge: "55",
   maxMultiple: "5",
-  wFit: 45,
-  wSell: 35,
-  wConf: 20,
+  wAq: 40,
+  wCp: 30,
+  wSo: 30,
 };
 
 function rowToForm(t: ThesisRow): FormState {
@@ -80,7 +84,9 @@ function rowToForm(t: ThesisRow): FormState {
   const packs = INDUSTRY_PACKS.filter((p) => p.naceCodes.every((c) => nace.includes(c))).map((p) => p.id);
   const packNace = new Set(INDUSTRY_PACKS.filter((p) => packs.includes(p.id)).flatMap((p) => p.naceCodes));
   const packKw = new Set(INDUSTRY_PACKS.filter((p) => packs.includes(p.id)).flatMap((p) => p.keywords));
-  const weights = JSON.parse(t.weightsJson) as { fit: number; sellability: number; confidence: number };
+  // Pre-migration rows may still carry the old weight shape; fall back to §7.1 defaults.
+  const weights = JSON.parse(t.weightsJson) as Partial<{ aq: number; cp: number; so: number }>;
+  const hasNew = typeof weights.aq === "number" && typeof weights.cp === "number" && typeof weights.so === "number";
   return {
     name: t.name,
     description: t.description ?? "",
@@ -95,9 +101,9 @@ function rowToForm(t: ThesisRow): FormState {
     minAge: t.minCompanyAgeYears?.toString() ?? "",
     ownerAge: t.ownerAgeMin?.toString() ?? "",
     maxMultiple: t.maxMultiple?.toString() ?? "",
-    wFit: Math.round(weights.fit * 100),
-    wSell: Math.round(weights.sellability * 100),
-    wConf: Math.round(weights.confidence * 100),
+    wAq: hasNew ? Math.round((weights.aq as number) * 100) : 40,
+    wCp: hasNew ? Math.round((weights.cp as number) * 100) : 30,
+    wSo: hasNew ? Math.round((weights.so as number) * 100) : 30,
   };
 }
 
@@ -107,7 +113,7 @@ function formToPayload(f: FormState): ThesisPayload {
   const extraNace = f.naceExtra.split(",").map((s) => s.trim()).filter(Boolean);
   const extraKw = f.keywordsExtra.split(",").map((s) => s.trim()).filter(Boolean);
   const num = (s: string) => (s.trim() === "" ? null : Number(s));
-  const wTotal = f.wFit + f.wSell + f.wConf || 1;
+  const wTotal = f.wAq + f.wCp + f.wSo || 1;
   return {
     name: f.name,
     description: f.description || undefined,
@@ -121,7 +127,7 @@ function formToPayload(f: FormState): ThesisPayload {
     minCompanyAgeYears: num(f.minAge),
     ownerAgeMin: num(f.ownerAge),
     maxMultiple: num(f.maxMultiple),
-    weights: { fit: f.wFit / wTotal, sellability: f.wSell / wTotal, confidence: f.wConf / wTotal },
+    weights: { aq: f.wAq / wTotal, cp: f.wCp / wTotal, so: f.wSo / wTotal },
   };
 }
 
@@ -129,12 +135,16 @@ function ThesesInner() {
   const params = useSearchParams();
   const [theses, setTheses] = useState<ThesisRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // ?new=1 comes from the command palette's "New buy-box" action (R-01).
   const [editing, setEditing] = useState<number | "new" | null>(() =>
-    params.get("from") ? "new" : null,
+    params.get("from") || params.get("new") ? "new" : null,
   );
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  /** Payload snapshot at edit start — detects §1.2 gate/weight changes. */
+  const [baseline, setBaseline] = useState<ThesisPayload | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { confirm, confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -198,10 +208,34 @@ function ThesesInner() {
       setError("Give the buy-box a name");
       return;
     }
+    const payload = formToPayload(form);
+    // §1.2: weight/gate/threshold edits confirm with their re-score impact.
+    if (editing !== "new" && baseline && affectsScoring(baseline, payload)) {
+      const row = theses.find((t) => t.id === editing);
+      const n = row?.scoreCount ?? 0;
+      const res = await confirm({
+        title: `Apply gate/weight changes to “${form.name.trim()}”?`,
+        body: (
+          <>
+            This edit changes scoring inputs (gates, thresholds or dimension weights).{" "}
+            {n > 0 ? (
+              <>
+                <strong className="tnum text-ink">{n}</strong>{" "}
+                {n === 1 ? "company" : "companies"} scored under this buy-box re-score on the
+                next scan — scores can shift, disqualify or re-qualify.
+              </>
+            ) : (
+              <>No companies are scored under this buy-box yet, so nothing re-scores today.</>
+            )}
+          </>
+        ),
+        actionLabel: n > 0 ? `Save & re-score ${n}` : "Save changes",
+      });
+      if (!res.confirmed) return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const payload = formToPayload(form);
       const res =
         editing === "new"
           ? await fetch("/api/theses", {
@@ -218,6 +252,7 @@ function ThesesInner() {
       if (!res.ok) throw new Error(data.error ?? "Save failed");
       setEditing(null);
       setForm(EMPTY_FORM);
+      setBaseline(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Save failed");
@@ -226,8 +261,31 @@ function ThesesInner() {
     }
   }
 
-  async function remove(id: number) {
-    await fetch(`/api/theses/${id}`, { method: "DELETE" });
+  /** Deletes confirm per §1.2 with the full consequence spelled out. */
+  async function remove(t: ThesisRow) {
+    const res = await confirm({
+      title: `Delete buy-box “${t.name}”`,
+      body: (
+        <>
+          Deletes this buy-box and{" "}
+          {t.scoreCount > 0 ? (
+            <>
+              the stored scores of{" "}
+              <strong className="tnum text-ink">{t.scoreCount}</strong>{" "}
+              {t.scoreCount === 1 ? "company" : "companies"} computed under it
+            </>
+          ) : (
+            <>its configuration</>
+          )}
+          . Ingested company data stays; pipeline deals lose their buy-box link but keep their
+          cards.
+        </>
+      ),
+      actionLabel: "Delete buy-box",
+      tone: "danger",
+    });
+    if (!res.confirmed) return;
+    await fetch(`/api/theses/${t.id}`, { method: "DELETE" });
     await load();
   }
 
@@ -255,6 +313,7 @@ function ThesesInner() {
           onClick={() => {
             setEditing("new");
             setForm(EMPTY_FORM);
+            setBaseline(null);
           }}
         >
           <Plus size={14} /> New buy-box
@@ -307,7 +366,7 @@ function ThesesInner() {
                         "rounded-lg border px-3 py-1.5 text-sm transition-colors",
                         on
                           ? "border-accent/40 bg-accent/10 text-accent"
-                          : "border-edge2 text-ink-dim hover:border-white/25",
+                          : "border-edge2 text-ink-dim hover:text-ink",
                       )}
                     >
                       {countryFlag(c.code)} {c.code}
@@ -337,7 +396,7 @@ function ThesesInner() {
                         "rounded-lg border px-2.5 py-1 text-xs transition-colors",
                         on
                           ? "border-sky2/40 bg-sky2/10 text-sky2"
-                          : "border-edge2 text-ink-dim hover:border-white/25",
+                          : "border-edge2 text-ink-dim hover:text-ink",
                       )}
                     >
                       {p.label}
@@ -401,13 +460,18 @@ function ThesesInner() {
 
             <div>
               <Label>
-                Score weights — fit {form.wFit} / sellability {form.wSell} / confidence {form.wConf}
+                Dimension weights — quality {form.wAq} / close probability {form.wCp} / stand-out {form.wSo}
               </Label>
               <div className="flex flex-col gap-1.5">
-                <input type="range" min={0} max={100} value={form.wFit} onChange={(e) => setForm({ ...form, wFit: Number(e.target.value) })} className="accent-emerald-400" />
-                <input type="range" min={0} max={100} value={form.wSell} onChange={(e) => setForm({ ...form, wSell: Number(e.target.value) })} className="accent-amber-400" />
-                <input type="range" min={0} max={100} value={form.wConf} onChange={(e) => setForm({ ...form, wConf: Number(e.target.value) })} className="accent-sky-400" />
+                {/* Cool tones only — warm band is reserved for risk (§4.4).
+                    DataConfidence is not a weight: it multiplies the composite. */}
+                <input type="range" min={0} max={100} value={form.wAq} onChange={(e) => setForm({ ...form, wAq: Number(e.target.value) })} className="accent-tier-a" aria-label="Acquisition quality weight" />
+                <input type="range" min={0} max={100} value={form.wCp} onChange={(e) => setForm({ ...form, wCp: Number(e.target.value) })} className="accent-tier-b" aria-label="Close probability weight" />
+                <input type="range" min={0} max={100} value={form.wSo} onChange={(e) => setForm({ ...form, wSo: Number(e.target.value) })} className="accent-tier-c" aria-label="Stand-out quality weight" />
               </div>
+              <p className="mt-1 text-[11px] text-ink-faint">
+                Weights are normalized on save. Data confidence is not a weight — it qualifies the final score.
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-3 border-t border-edge px-4 py-3">
@@ -463,12 +527,12 @@ function ThesesInner() {
                         </Badge>
                       ) : null}
                       {t.profitMinEur !== null || t.profitMaxEur !== null ? (
-                        <Badge tone="green">
+                        <Badge tone="neutral">
                           profit {t.profitMinEur !== null ? formatMoney(t.profitMinEur) : "0"}–
                           {t.profitMaxEur !== null ? formatMoney(t.profitMaxEur) : "∞"}
                         </Badge>
                       ) : null}
-                      {t.ownerAgeMin !== null ? <Badge tone="amber">owner {t.ownerAgeMin}+</Badge> : null}
+                      {t.ownerAgeMin !== null ? <Badge tone="sky">owner {t.ownerAgeMin}+</Badge> : null}
                       {t.maxMultiple !== null ? <Badge tone="neutral">≤ {t.maxMultiple}× profit</Badge> : null}
                     </div>
                   </div>
@@ -479,8 +543,10 @@ function ThesesInner() {
                       className="px-2"
                       title="Edit"
                       onClick={() => {
+                        const f = rowToForm(t);
                         setEditing(t.id);
-                        setForm(rowToForm(t));
+                        setForm(f);
+                        setBaseline(formToPayload(f));
                         window.scrollTo({ top: 0, behavior: "smooth" });
                       }}
                     >
@@ -489,7 +555,13 @@ function ThesesInner() {
                     <Button variant="ghost" className="px-2" title={t.active ? "Pause" : "Activate"} onClick={() => toggleActive(t)}>
                       {t.active ? "⏸" : "▶"}
                     </Button>
-                    <Button variant="ghost" className="px-2 text-rose2" title="Delete" onClick={() => remove(t.id)}>
+                    <Button
+                      variant="ghost"
+                      className="px-2 text-rose2"
+                      title="Delete"
+                      aria-label={`Delete buy-box ${t.name}`}
+                      onClick={() => void remove(t)}
+                    >
                       <Trash2 size={14} />
                     </Button>
                   </div>
@@ -499,6 +571,8 @@ function ThesesInner() {
           })
         )}
       </div>
+
+      {confirmDialog}
     </div>
   );
 }

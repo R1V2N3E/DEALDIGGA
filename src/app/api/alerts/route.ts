@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { getDb, schema } from "@/db";
+import { requireSameOrigin } from "@/lib/security";
 
 export async function GET() {
   const db = getDb();
@@ -10,6 +11,8 @@ export async function GET() {
 
 /** Mark alerts read: {ids: number[]} or {all: true}. */
 export async function POST(req: Request) {
+  const forbidden = requireSameOrigin(req);
+  if (forbidden) return forbidden;
   const db = getDb();
   const body = (await req.json().catch(() => ({}))) as { ids?: number[]; all?: boolean };
   if (body.all) {
