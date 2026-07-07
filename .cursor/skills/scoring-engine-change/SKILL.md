@@ -1,7 +1,7 @@
 ---
 name: scoring-engine-change
 description: >-
-  How DealScout scoring is structured — fit score, likelihood-to-sell,
+  How DealDigga scoring is structured — fit score, likelihood-to-sell,
   confidence — and how to change it safely, including the mandatory
   evidence/explainability requirement, missing-data handling, and adding a new
   signal without breaking existing weights. Use when working in src/scoring,

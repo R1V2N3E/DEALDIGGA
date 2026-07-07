@@ -7,10 +7,16 @@ import * as schema from "./schema";
 
 export type DB = BetterSQLite3Database<typeof schema>;
 
-const globalForDb = globalThis as unknown as { __dealscoutDb?: DB };
+const globalForDb = globalThis as unknown as { __dealdiggaDb?: DB };
 
 function createDb(): DB {
-  const dbPath = process.env.DEALSCOUT_DB_PATH ?? path.join(process.cwd(), "data", "dealscout.db");
+  // DEALDIGGA_* is canonical since the F-10 rename; DEALSCOUT_* kept as fallback
+  // for existing env files. The default filename stays dealscout.db on purpose:
+  // existing installs and the running servers point at it.
+  const dbPath =
+    process.env.DEALDIGGA_DB_PATH ??
+    process.env.DEALSCOUT_DB_PATH ??
+    path.join(process.cwd(), "data", "dealscout.db");
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const sqlite = new Database(dbPath);
   sqlite.pragma("journal_mode = WAL");
@@ -22,10 +28,10 @@ function createDb(): DB {
 
 /** Singleton across Next.js dev HMR reloads. */
 export function getDb(): DB {
-  if (!globalForDb.__dealscoutDb) {
-    globalForDb.__dealscoutDb = createDb();
+  if (!globalForDb.__dealdiggaDb) {
+    globalForDb.__dealdiggaDb = createDb();
   }
-  return globalForDb.__dealscoutDb;
+  return globalForDb.__dealdiggaDb;
 }
 
 export { schema };

@@ -1,13 +1,13 @@
 /**
  * P1-05 analysis: quantify the DataConfidence shortfall on the real company
  * universe. Runs the canonical scoring engine over every company × the active
- * thesis on a TEMP COPY of the database (set DEALSCOUT_DB_PATH) and reports:
+ * thesis on a TEMP COPY of the database (set DEALDIGGA_DB_PATH) and reports:
  *  - DC / status distributions
  *  - per-factor availability and the DC weight each missing factor forfeits
  *
  * Usage:
- *   sqlite3 data/dealscout.db "VACUUM INTO '/tmp/dealscout-analysis/db-copy.db'"
- *   DEALSCOUT_DB_PATH=/tmp/dealscout-analysis/db-copy.db npx tsx scripts/analyze-dc.ts
+ *   sqlite3 data/dealscout.db "VACUUM INTO '/tmp/dealdigga-analysis/db-copy.db'"
+ *   DEALDIGGA_DB_PATH=/tmp/dealdigga-analysis/db-copy.db npx tsx scripts/analyze-dc.ts
  *
  * Read-only apart from drizzle migrations auto-applying to the copy.
  * Never point this at the live data/dealscout.db while the server runs.
@@ -18,9 +18,10 @@ import { bundleToNormalized, thesisToBuyBox } from "../src/db/mappers";
 import { computeDealScore, PILLARS, SIGNALS } from "../src/scoring";
 import type { DealScoreResult } from "../src/lib/types";
 
-const dbPath = process.env.DEALSCOUT_DB_PATH ?? "";
+// Same env chain as getDb: DEALDIGGA_* canonical, DEALSCOUT_* legacy fallback.
+const dbPath = process.env.DEALDIGGA_DB_PATH ?? process.env.DEALSCOUT_DB_PATH ?? "";
 if (!dbPath || dbPath.includes("data/dealscout.db")) {
-  console.error("Refusing to run: point DEALSCOUT_DB_PATH at a temp copy, not the live db.");
+  console.error("Refusing to run: point DEALDIGGA_DB_PATH at a temp copy, not the live db.");
   process.exit(1);
 }
 

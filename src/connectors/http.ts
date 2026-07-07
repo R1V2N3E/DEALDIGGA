@@ -22,7 +22,7 @@ import { isIP } from "node:net";
  *    rolling-hour hard budget inside the connector itself (belt and braces).
  */
 
-const USER_AGENT = "DealScout/0.1 (open-data M&A research; local single-user tool)";
+const USER_AGENT = "DealDigga/0.1 (open-data M&A research; local single-user tool)";
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_TTL_MS = 6 * 3600 * 1000;
 const DEFAULT_MIN_INTERVAL_PER_HOST_MS = 1000;

@@ -1,4 +1,4 @@
-# DealScout Business-Evaluation Framework
+# DealDigga Business-Evaluation Framework
 
 | | |
 |---|---|
@@ -8,7 +8,7 @@
 | Scope | Everything the platform scores when ranking acquisition targets |
 | Out of scope | India listing/exchange compliance (product decision 2026-07-07 — see Appendix B), anything requiring post-contact data (Appendix A) |
 
-This document defines every factor DealScout evaluates, how each is measured from public data, how factors roll up into one ranked `DealScore`, and how scores drive the lead funnel. It is the contract between data connectors (what to collect), the scoring engine (what to compute), and the UI (what to explain).
+This document defines every factor DealDigga evaluates, how each is measured from public data, how factors roll up into one ranked `DealScore`, and how scores drive the lead funnel. It is the contract between data connectors (what to collect), the scoring engine (what to compute), and the UI (what to explain).
 
 ---
 

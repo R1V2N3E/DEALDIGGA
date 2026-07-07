@@ -9,6 +9,8 @@ const eslintConfig = defineConfig([
     "node_modules/**",
     ".next/**",
     ".next-verify/**",
+    // per-agent verify build dirs (NEXT_DIST_DIR=.next-<item>)
+    ".next-*/**",
     "out/**",
     "build/**",
     "drizzle/**",

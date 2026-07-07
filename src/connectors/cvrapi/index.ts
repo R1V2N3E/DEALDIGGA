@@ -87,6 +87,32 @@ function normalize(r: CvrResponse, ref: string): NormalizedCompany | null {
   };
 }
 
+/**
+ * Research lookup (R-08b): cvrapi is a best-match lookup service, so a name
+ * search yields at most one candidate. A miss is an empty list, never an
+ * invented record.
+ */
+export async function searchCvrapiByName(name: string): Promise<NormalizedCompany[]> {
+  const url = `${BASE}?${qs({ search: name, country: "dk" })}`;
+  const res = await get<CvrResponse>(url, { ttlMs: 24 * 3600 * 1000 });
+  if (res.status === 404) return [];
+  if (res.status !== 200) throw new Error(`cvrapi name search: HTTP ${res.status}`);
+  if (!res.data || res.data.error) return [];
+  const c = normalize(res.data, url);
+  return c ? [c] : [];
+}
+
+/** Fetch one company by CVR/VAT number (the id behind "DK:<vat>"). */
+export async function fetchCvrapiCompany(vat: string): Promise<NormalizedCompany | null> {
+  const url = `${BASE}?${qs({ search: vat, country: "dk" })}`;
+  const res = await get<CvrResponse>(url, { ttlMs: 24 * 3600 * 1000 });
+  if (res.status === 404) return null;
+  if (res.status !== 200) throw new Error(`cvrapi lookup: HTTP ${res.status}`);
+  if (!res.data || res.data.error) return null;
+  const c = normalize(res.data, url);
+  return c && String(res.data.vat) === vat ? c : null;
+}
+
 export const cvrapiConnector: Connector = {
   id: "cvrapi",
   name: "CVR via cvrapi.dk (Denmark)",

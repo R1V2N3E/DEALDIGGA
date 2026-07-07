@@ -4,13 +4,13 @@
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
 <!-- END:nextjs-agent-rules -->
 
-# AGENTS.md — DealScout
+# AGENTS.md — DealDigga
 
 Guidance for AI agents working in this repo. Read this fully before changing anything.
 
 ## Overview
 
-DealScout is an M&A deal-origination platform for serial acquirers. It ingests publicly
+DealDigga is an M&A deal-origination platform for serial acquirers. It ingests publicly
 available company data from official business registries, normalizes it into a company
 graph, scores every company on buy-box fit and likelihood-to-sell (succession signals),
 and presents a ranked pipeline of acquisition targets with AI research tooling. Core

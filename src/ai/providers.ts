@@ -1,7 +1,16 @@
 import { eq } from "drizzle-orm";
 import type { DB } from "@/db";
 import { schema } from "@/db";
-import type { AiClient, AiCompletionRequest, AiProviderId, AiStatus } from "./types";
+import type {
+  AiClient,
+  AiCompletionRequest,
+  AiProviderId,
+  AiStatus,
+  AiToolCall,
+  AiToolCompletionRequest,
+  AiToolCompletionResult,
+  AiToolMessage,
+} from "./types";
 
 /**
  * Provider resolution. API keys: env vars take precedence over DB settings
@@ -32,7 +41,13 @@ interface ResolvedConfig {
 }
 
 function resolveConfig(db: DB): ResolvedConfig {
-  const pref = (getSetting(db, "ai_provider") ?? process.env.DEALSCOUT_AI_PROVIDER ?? "auto").toLowerCase();
+  // DEALDIGGA_* is canonical since the F-10 rename; DEALSCOUT_* kept as fallback for existing env files.
+  const pref = (
+    getSetting(db, "ai_provider") ??
+    process.env.DEALDIGGA_AI_PROVIDER ??
+    process.env.DEALSCOUT_AI_PROVIDER ??
+    "auto"
+  ).toLowerCase();
   const openaiKey = process.env.OPENAI_API_KEY || getSetting(db, "openai_api_key");
   const anthropicKey = process.env.ANTHROPIC_API_KEY || getSetting(db, "anthropic_api_key");
   const openaiModel = getSetting(db, "openai_model") ?? process.env.OPENAI_MODEL ?? "gpt-4o-mini";
@@ -54,11 +69,95 @@ function resolveConfig(db: DB): ResolvedConfig {
   return { provider: "fallback", model: "deterministic", baseUrl: "" };
 }
 
+function parseToolArgs(raw: string | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+// ------------------------------------------------------- OpenAI wire shapes
+
+interface OpenAiToolCallWire {
+  id: string;
+  type: string;
+  function: { name: string; arguments: string };
+}
+
+type OpenAiMessageWire =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: OpenAiToolCallWire[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+function toOpenAiMessages(system: string | undefined, messages: AiToolMessage[]): OpenAiMessageWire[] {
+  const out: OpenAiMessageWire[] = [];
+  if (system) out.push({ role: "system", content: system });
+  for (const m of messages) {
+    if (m.role === "user") {
+      out.push({ role: "user", content: m.content });
+    } else if (m.role === "assistant") {
+      out.push({
+        role: "assistant",
+        content: m.content ?? null,
+        ...(m.toolCalls && m.toolCalls.length > 0
+          ? {
+              tool_calls: m.toolCalls.map((tc) => ({
+                id: tc.id,
+                type: "function",
+                function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+              })),
+            }
+          : {}),
+      });
+    } else {
+      out.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
+    }
+  }
+  return out;
+}
+
 function openaiClient(cfg: ResolvedConfig): AiClient {
   return {
     id: "openai",
     label: `OpenAI · ${cfg.model}`,
     live: true,
+    async completeWithTools(req: AiToolCompletionRequest): Promise<AiToolCompletionResult> {
+      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          max_tokens: req.maxTokens ?? 2000,
+          messages: toOpenAiMessages(req.system, req.messages),
+          tools: req.tools.map((t) => ({
+            type: "function",
+            function: { name: t.name, description: t.description, parameters: t.parameters },
+          })),
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`OpenAI HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      }
+      const data = (await res.json()) as {
+        choices?: { message?: { content?: string | null; tool_calls?: OpenAiToolCallWire[] } }[];
+      };
+      const msg = data.choices?.[0]?.message;
+      if (!msg) throw new Error("OpenAI returned an empty completion");
+      const toolCalls: AiToolCall[] = (msg.tool_calls ?? [])
+        .filter((tc) => tc.type === "function")
+        .map((tc) => ({ id: tc.id, name: tc.function.name, arguments: parseToolArgs(tc.function.arguments) }));
+      return {
+        text: msg.content ?? null,
+        toolCalls,
+        stopReason: toolCalls.length > 0 ? "tool_calls" : "end",
+      };
+    },
     async complete(req: AiCompletionRequest): Promise<string> {
       const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: "POST",
@@ -87,11 +186,96 @@ function openaiClient(cfg: ResolvedConfig): AiClient {
   };
 }
 
+// ---------------------------------------------------- Anthropic wire shapes
+
+type AnthropicContentWire =
+  | { type: "text"; text: string }
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; tool_use_id: string; content: string };
+
+interface AnthropicMessageWire {
+  role: "user" | "assistant";
+  content: string | AnthropicContentWire[];
+}
+
+/**
+ * Anthropic has no dedicated tool role: tool results travel as tool_result
+ * blocks inside a user message, and consecutive same-role messages are
+ * coalesced.
+ */
+function toAnthropicMessages(messages: AiToolMessage[]): AnthropicMessageWire[] {
+  const out: AnthropicMessageWire[] = [];
+  const push = (role: "user" | "assistant", blocks: AnthropicContentWire[]) => {
+    const last = out[out.length - 1];
+    if (last && last.role === role && Array.isArray(last.content)) {
+      last.content.push(...blocks);
+    } else {
+      out.push({ role, content: blocks });
+    }
+  };
+  for (const m of messages) {
+    if (m.role === "user") {
+      push("user", [{ type: "text", text: m.content }]);
+    } else if (m.role === "assistant") {
+      const blocks: AnthropicContentWire[] = [];
+      if (m.content) blocks.push({ type: "text", text: m.content });
+      for (const tc of m.toolCalls ?? []) {
+        blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.arguments });
+      }
+      if (blocks.length > 0) push("assistant", blocks);
+    } else {
+      push("user", [{ type: "tool_result", tool_use_id: m.toolCallId, content: m.content }]);
+    }
+  }
+  return out;
+}
+
 function anthropicClient(cfg: ResolvedConfig): AiClient {
   return {
     id: "anthropic",
     label: `Anthropic · ${cfg.model}`,
     live: true,
+    async completeWithTools(req: AiToolCompletionRequest): Promise<AiToolCompletionResult> {
+      const res = await fetch(`${cfg.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": cfg.apiKey as string,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          max_tokens: req.maxTokens ?? 2000,
+          system: req.system,
+          messages: toAnthropicMessages(req.messages),
+          tools: req.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            input_schema: t.parameters,
+          })),
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Anthropic HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      }
+      const data = (await res.json()) as {
+        stop_reason?: string;
+        content?: { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown> }[];
+      };
+      const blocks = data.content ?? [];
+      const text = blocks
+        .filter((b) => b.type === "text" && b.text)
+        .map((b) => b.text as string)
+        .join("\n");
+      const toolCalls: AiToolCall[] = blocks
+        .filter((b) => b.type === "tool_use" && b.id && b.name)
+        .map((b) => ({ id: b.id as string, name: b.name as string, arguments: b.input ?? {} }));
+      return {
+        text: text || null,
+        toolCalls,
+        stopReason: toolCalls.length > 0 ? "tool_calls" : "end",
+      };
+    },
     async complete(req: AiCompletionRequest): Promise<string> {
       const res = await fetch(`${cfg.baseUrl}/v1/messages`, {
         method: "POST",
@@ -148,7 +332,11 @@ export function resolveAi(db: DB): AiClient {
  * deterministic path is unaffected — nothing leaves the machine there.
  */
 export function aiMaySendConfidential(db: DB): boolean {
-  const v = getSetting(db, "ai_send_confidential") ?? process.env.DEALSCOUT_AI_SEND_CONFIDENTIAL;
+  // DEALDIGGA_* is canonical since the F-10 rename; DEALSCOUT_* kept as fallback for existing env files.
+  const v =
+    getSetting(db, "ai_send_confidential") ??
+    process.env.DEALDIGGA_AI_SEND_CONFIDENTIAL ??
+    process.env.DEALSCOUT_AI_SEND_CONFIDENTIAL;
   return v === "true" || v === "1";
 }
 

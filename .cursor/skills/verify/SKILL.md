@@ -1,7 +1,7 @@
 ---
 name: verify
 description: >-
-  The DealScout verification loop — exact install, migrate, lint, typecheck,
+  The DealDigga verification loop — exact install, migrate, lint, typecheck,
   test, and build commands in order, plus what must pass before work is
   declared done. Use before finishing any task in this repo, when asked to
   verify or check work, or after changes to confirm nothing is broken.

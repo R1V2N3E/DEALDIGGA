@@ -11,7 +11,8 @@ import {
 
 describe("g-prefixed navigation map", () => {
   it("maps the charter §1.1 keys to their routes", () => {
-    expect(gTargetRoute("d")).toBe("/");
+    expect(gTargetRoute("d")).toBe("/"); // chat-first home (R-10); `g d` kept for muscle memory
+    expect(gTargetRoute("o")).toBe("/overview"); // KPI dashboard moved here in R-10
     expect(gTargetRoute("s")).toBe("/screener");
     expect(gTargetRoute("t")).toBe("/theses");
     expect(gTargetRoute("p")).toBe("/pipeline");

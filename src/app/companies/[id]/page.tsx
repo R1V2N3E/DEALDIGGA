@@ -26,6 +26,8 @@ import {
   ScorePanel,
   type ScoreRowProps,
 } from "@/components/company-panels";
+import { AskAiButton } from "@/components/assistant/ask-ai";
+import { assistantPrompts } from "@/lib/assistant";
 import { DataHealthStrip } from "./_components/data-health";
 import { PopoverEscape } from "./_components/popover-escape";
 import { RegistryRecordCard } from "./_components/registry-record";
@@ -194,9 +196,23 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
             ) : null}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <EnrichButton companyId={c.id} />
-          <AddToPipelineButton companyId={c.id} currentStage={pipeline?.stage} />
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <EnrichButton companyId={c.id} />
+            <AddToPipelineButton companyId={c.id} currentStage={pipeline?.stage} />
+          </div>
+          {/* Assistant affordances (R-09): pre-seeded prompts, panel attaches context. */}
+          <div className="flex items-center gap-1">
+            <AskAiButton prompt={assistantPrompts.summarizeCompany(c.name)}>
+              Summarize company
+            </AskAiButton>
+            <AskAiButton
+              prompt={assistantPrompts.draftOwnerLetter(c.name)}
+              title="Ask the assistant to propose an owner-letter draft (draft only — sending always needs separate approval)"
+            >
+              Draft owner letter
+            </AskAiButton>
+          </div>
         </div>
       </div>
 
@@ -231,7 +247,7 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="flex flex-col gap-4 lg:col-span-2">
-          <ScorePanel scores={scoreRows} meta={registryMeta} />
+          <ScorePanel scores={scoreRows} meta={registryMeta} companyName={c.name} />
 
           <Card>
             <CardHeader
@@ -364,7 +380,7 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
           <Card>
             <CardHeader title="Leadership" subtitle={`${officers.length} active registered officers`} />
             {officers.length === 0 ? (
-              <div className="px-4 py-5 text-xs text-ink-faint">
+              <div className="px-4 py-6 text-xs text-ink-faint">
                 No officer data yet — Enrich pulls registry leadership where available.
               </div>
             ) : (

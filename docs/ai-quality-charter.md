@@ -1,4 +1,4 @@
-# DealScout AI-Quality Charter
+# DealDigga AI-Quality Charter
 
 | | |
 |---|---|

@@ -1,7 +1,7 @@
 ---
 name: db-schema-change
 description: >-
-  Workflow for changing the DealScout database schema with Drizzle ORM on
+  Workflow for changing the DealDigga database schema with Drizzle ORM on
   SQLite — editing src/db/schema.ts, generating and applying migrations, and
   SQLite-specific gotchas (table recreates, enums, timestamps, JSON columns,
   foreign keys). Use when adding or altering tables or columns, running
@@ -38,5 +38,5 @@ If a generated migration is wrong and not yet applied or committed, remove it wi
 ## Repo reality (verified 2026-07)
 
 - Scripts exist as agreed: `npm run db:generate` (`drizzle-kit generate`), `npm run db:migrate` (`drizzle-kit migrate`).
-- Config: `drizzle.config.ts`; SQLite file at `DEALSCOUT_DB_PATH` or `./data/dealscout.db` (gitignored).
+- Config: `drizzle.config.ts`; SQLite file at `DEALDIGGA_DB_PATH` (legacy `DEALSCOUT_DB_PATH` still read) or `./data/dealscout.db` (gitignored; the filename keeps the old name on purpose — live installs point at it).
 - Client (`src/db/index.ts`): better-sqlite3 with WAL and `foreign_keys = ON`; migrations also auto-apply on first `getDb()` per process boot.

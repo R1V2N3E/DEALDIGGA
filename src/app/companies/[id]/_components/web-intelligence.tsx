@@ -42,7 +42,7 @@ export function WebIntelligenceCard({
         }
       />
       {rows.length === 0 ? (
-        <div className="flex flex-col items-start gap-1 px-4 py-5">
+        <div className="flex flex-col items-start gap-1 px-4 py-6">
           <div className="flex items-center gap-1.5 text-xs text-ink-dim">
             <Globe size={13} aria-hidden />
             {website ? "No website scan stored yet." : "No website is known for this company yet."}

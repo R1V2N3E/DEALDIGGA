@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Crosshair, Pencil, Plus, Trash2 } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, Input, Label, Spinner, cn } from "@/components/ui";
+import { AskAiButton } from "@/components/assistant/ask-ai";
 import { useConfirm } from "@/components/confirm-dialog";
 import { ScanButton } from "@/components/scan-button";
 import { INDUSTRY_PACKS } from "@/lib/nace";
@@ -498,9 +499,14 @@ function ThesesInner() {
             title="No buy-boxes yet"
             body="A buy-box captures what you want to acquire. Create one and scan the live registries."
             action={
-              <Button variant="primary" onClick={() => setEditing("new")}>
-                <Plus size={14} /> New buy-box
-              </Button>
+              <div className="flex flex-col items-center gap-1.5">
+                <Button variant="primary" onClick={() => setEditing("new")}>
+                  <Plus size={14} /> New buy-box
+                </Button>
+                <AskAiButton prompt="Which industries, countries and company profiles dominate my current universe? Suggest parameters for a first buy-box.">
+                  Ask the assistant what to target first
+                </AskAiButton>
+              </div>
             }
           />
         ) : (

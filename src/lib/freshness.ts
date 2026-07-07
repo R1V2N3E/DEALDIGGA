@@ -96,7 +96,7 @@ export function sourceLabel(source: string): { short: string; long: string } {
     case "websignal":
       return { short: "webscan", long: "Company website scan — deterministic extraction" };
     case "derived":
-      return { short: "derived", long: "Derived by DealScout from stored inputs" };
+      return { short: "derived", long: "Derived by DealDigga from stored inputs" };
     default:
       return { short: source, long: `Source: ${source}` };
   }

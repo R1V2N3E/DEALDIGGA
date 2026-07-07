@@ -9,15 +9,16 @@
  * costs ≈22 requests ≈ 26 minutes wall-clock.
  *
  * Usage:
- *   mkdir -p /tmp/dealscout-p302b
- *   sqlite3 data/dealscout.db "VACUUM INTO '/tmp/dealscout-p302b/accept.db'"
- *   DEALSCOUT_DB_PATH=/tmp/dealscout-p302b/accept.db LIMIT=5 \
+ *   mkdir -p /tmp/dealdigga-p302b
+ *   sqlite3 data/dealscout.db "VACUUM INTO '/tmp/dealdigga-p302b/accept.db'"
+ *   DEALDIGGA_DB_PATH=/tmp/dealdigga-p302b/accept.db LIMIT=5 \
  *     node --import tsx scripts/de-acceptance.ts
  *
- * Never point this at the live data/dealscout.db.
+ * Never point this at the live data/dealscout.db (the db filename kept the
+ * old name on purpose — existing installs point at it).
  *
  * CAUTION — single portal client at a time: the rolling-hour budget lives in
- * process memory. Never run this while a DealScout server (or another CLI)
+ * process memory. Never run this while a DealDigga server (or another CLI)
  * is scanning with the de-handelsregister source enabled, and keep the sum
  * of back-to-back runs within any 60 minutes under ~40 requests.
  */
@@ -34,9 +35,10 @@ import {
 } from "../src/connectors/de-handelsregister";
 import type { DealScoreResult } from "../src/lib/types";
 
-const dbPath = process.env.DEALSCOUT_DB_PATH ?? "";
+// Same env chain as getDb: DEALDIGGA_* canonical, DEALSCOUT_* legacy fallback.
+const dbPath = process.env.DEALDIGGA_DB_PATH ?? process.env.DEALSCOUT_DB_PATH ?? "";
 if (!dbPath || dbPath.includes("data/dealscout.db")) {
-  console.error("Refusing to run: point DEALSCOUT_DB_PATH at a temp copy, not the live db.");
+  console.error("Refusing to run: point DEALDIGGA_DB_PATH at a temp copy, not the live db.");
   process.exit(1);
 }
 const LIMIT = Number(process.env.LIMIT ?? 5);

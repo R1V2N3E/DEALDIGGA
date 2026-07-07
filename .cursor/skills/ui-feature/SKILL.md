@@ -1,7 +1,7 @@
 ---
 name: ui-feature
 description: >-
-  Conventions for building DealScout UI features with Next.js App Router,
+  Conventions for building DealDigga UI features with Next.js App Router,
   TypeScript, and Tailwind — component organization, data fetching through the
   domain layers, provenance and score-evidence display, screener and pipeline
   patterns. Use when creating or modifying pages, layouts, components, or API
@@ -33,7 +33,7 @@ UI code lives in `src/app/**` (routes, layouts, API routes) and `src/components/
 - Repeated patterns become components, not `@apply` blocks.
 - Stay on the theme's spacing/color scale; no arbitrary values like `w-[347px]` unless matching an external constraint.
 
-## DealScout display rules
+## DealDigga display rules
 
 - Every displayed company field must be able to reveal its provenance (source + fetchedAt), e.g. via tooltip or detail popover. Pass provenance alongside values through props; do not strip it in intermediate layers.
 - Scores always render with confidence next to them and their evidence reachable (expandable breakdown).

@@ -122,8 +122,8 @@ describe("parseRobots", () => {
 
   it("prefers a group naming our UA token over the wildcard group", () => {
     const robots = parseRobots(
-      "User-agent: *\nDisallow: /\n\nUser-agent: dealscout\nDisallow: /private/",
-      "dealscout",
+      "User-agent: *\nDisallow: /\n\nUser-agent: dealdigga\nDisallow: /private/",
+      "dealdigga",
     );
     expect(robots.isAllowed("/om-oss")).toBe(true);
     expect(robots.isAllowed("/private/x")).toBe(false);

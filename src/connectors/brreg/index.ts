@@ -139,6 +139,85 @@ interface RegnskapEntry {
   };
 }
 
+/**
+ * Criteria-based live discovery (R-11): one faceted page against the
+ * documented /enheter search. Filters map 1:1 onto documented parameters —
+ * naeringskode accepts partial (prefix) codes as a comma list, kommunenummer
+ * filters the business address, fraAntallAnsatte/tilAntallAnsatte bound the
+ * registered headcount. Active entities only (konkurs/underAvvikling false).
+ * Returns the page plus the registry's own honest total match count.
+ */
+export interface BrregDiscoveryQuery {
+  /** NACE code prefixes, e.g. "43" or "43.22" (documented partial-code match). */
+  naceCodes?: string[];
+  /** 4-digit municipality numbers (business address). */
+  kommunenummer?: string[];
+  employeesMin?: number;
+  employeesMax?: number;
+  /** Page size; default 10, capped at 20. */
+  limit?: number;
+}
+
+export async function discoverBrregCompanies(
+  q: BrregDiscoveryQuery,
+): Promise<{ companies: NormalizedCompany[]; total: number; warnings: string[] }> {
+  const warnings: string[] = [];
+  const limit = Math.min(Math.max(1, q.limit ?? 10), 20);
+
+  // Documented value constraints: fraAntallAnsatte ∈ {0, 1, >4} and
+  // tilAntallAnsatte ∈ {0, 4, >4} — widen in-between values instead of
+  // sending a request the API would reject.
+  let fra = q.employeesMin;
+  if (fra !== undefined && fra > 1 && fra < 5) {
+    warnings.push(`brreg accepts a minimum headcount of 0, 1 or ≥5 — widened ${fra} to 1`);
+    fra = 1;
+  }
+  let til = q.employeesMax;
+  if (til !== undefined && til > 0 && til < 4) {
+    warnings.push(`brreg accepts a maximum headcount of 0, 4 or ≥5 — widened ${til} to 4`);
+    til = 4;
+  }
+
+  const params: Record<string, string | number | boolean | undefined> = {
+    size: limit,
+    page: 0,
+    konkurs: false,
+    underAvvikling: false,
+    naeringskode: q.naceCodes?.length ? q.naceCodes.join(",") : undefined,
+    kommunenummer: q.kommunenummer?.length ? q.kommunenummer.join(",") : undefined,
+    fraAntallAnsatte: fra,
+    tilAntallAnsatte: til,
+  };
+  const url = `${BASE}/enheter?${qs(params)}`;
+  const res = await get<BrregSearchResponse>(url);
+  if (res.status !== 200 || !res.data) throw new Error(`brreg discovery: HTTP ${res.status}`);
+  const companies = (res.data._embedded?.enheter ?? []).map((e) => normalize(e, url));
+  return { companies, total: res.data.page?.totalElements ?? companies.length, warnings };
+}
+
+/**
+ * Research lookup (R-08b): live name search, any legal form or status —
+ * unlike the thesis-driven `search`, a "research company X" lookup must not
+ * pre-filter to AS / non-bankrupt entities.
+ */
+export async function searchBrregByName(name: string, limit = 8): Promise<NormalizedCompany[]> {
+  const url = `${BASE}/enheter?${qs({ navn: name, size: Math.min(Math.max(1, limit), 20) })}`;
+  const res = await get<BrregSearchResponse>(url);
+  if (res.status !== 200 || !res.data) throw new Error(`brreg name search: HTTP ${res.status}`);
+  return (res.data._embedded?.enheter ?? []).map((e) => normalize(e, url));
+}
+
+/** Fetch one entity by organisasjonsnummer (the id behind "NO:<orgnr>"). */
+export async function fetchBrregCompany(orgnr: string): Promise<NormalizedCompany | null> {
+  const url = `${BASE}/enheter/${encodeURIComponent(orgnr)}`;
+  const res = await get<BrregEnhet>(url);
+  if (res.status === 404) return null;
+  if (res.status !== 200 || !res.data?.organisasjonsnummer) {
+    throw new Error(`brreg entity lookup: HTTP ${res.status}`);
+  }
+  return normalize(res.data, url);
+}
+
 export const brregConnector: Connector = {
   id: "brreg",
   name: "Brønnøysundregistrene (Norway)",

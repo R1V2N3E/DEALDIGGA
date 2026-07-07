@@ -7,7 +7,8 @@
  * cycle when no server is up (cron on a stopped machine). Either way the
  * cross-process settings-KV lease guarantees no overlapping cycles.
  *
- * Env: PORT (server port, default 3100), DEALSCOUT_DB_PATH (fallback mode).
+ * Env: PORT (server port, default 3100), DEALDIGGA_DB_PATH (fallback mode;
+ * legacy DEALSCOUT_DB_PATH still honored).
  */
 
 const PORT = process.env.PORT ?? "3100";

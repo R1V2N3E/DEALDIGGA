@@ -18,7 +18,9 @@ export type Theme = "dark" | "light";
 
 export const DEFAULT_THEME: Theme = "dark";
 
-export const THEME_STORAGE_KEY = "dealscout-theme";
+// Renamed with the F-10 rebrand; an old "dealscout-theme" mirror is simply
+// ignored — ThemeSync restores the persisted KV choice after mount.
+export const THEME_STORAGE_KEY = "dealdigga-theme";
 
 /** Anything that is not exactly "light" renders dark (charter default). */
 export function normalizeTheme(value: unknown): Theme {

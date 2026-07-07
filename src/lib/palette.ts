@@ -17,9 +17,12 @@ export interface NavTarget {
  * Sections reachable today. The charter §1.1 additionally reserves
  * `g c` (Companies) and `g v` (Valuation) — bind them when those routes
  * exist; inventing targets for missing surfaces would be a dead end (U4).
+ * R-10 chat-first IA: `/` is the assistant conversation surface ("Home",
+ * `g d` kept for muscle memory); the KPI dashboard moved to /overview (`g o`).
  */
 export const NAV_TARGETS: NavTarget[] = [
-  { id: "dashboard", label: "Dashboard", route: "/", gKey: "d", keywords: ["home", "briefing", "overview", "start"] },
+  { id: "home", label: "Home", route: "/", gKey: "d", keywords: ["assistant", "chat", "ask", "ai", "dig", "conversation", "start"] },
+  { id: "overview", label: "Overview", route: "/overview", gKey: "o", keywords: ["dashboard", "kpi", "briefing", "funnel", "scan status", "stats"] },
   { id: "screener", label: "Screener", route: "/screener", gKey: "s", keywords: ["targets", "ranked", "table", "filter", "universe", "companies"] },
   { id: "theses", label: "Buy-Boxes", route: "/theses", gKey: "t", keywords: ["thesis", "theses", "buybox", "buy box", "criteria", "weights", "gates"] },
   { id: "pipeline", label: "Pipeline", route: "/pipeline", gKey: "p", keywords: ["deals", "kanban", "crm", "stages", "board"] },

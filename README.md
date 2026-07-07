@@ -1,6 +1,6 @@
-# DealScout — Acquisition OS
+# DealDigga — Acquisition OS
 
-A deal-origination platform for serial acquirers. DealScout scans **live public business
+A deal-origination platform for serial acquirers. DealDigga scans **live public business
 registries**, normalizes companies into one graph, scores every company on **buy-box fit**
 and **likelihood-to-sell** (succession signals), and gives you the AI tooling to research,
 value and approach each target — end to end, from thesis to LOI.

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { KanbanSquare, StickyNote, Trash2 } from "lucide-react";
 import { Button, EmptyState, Spinner, cn } from "@/components/ui";
+import { AskAiButton } from "@/components/assistant/ask-ai";
+import { assistantPrompts } from "@/lib/assistant";
 import { useConfirm } from "@/components/confirm-dialog";
 import { countryFlag } from "@/lib/format";
 import {
@@ -219,14 +221,22 @@ export default function PipelinePage() {
             title="Pipeline is empty"
             body="Add targets from the Screener or a company profile; work them from first contact to close here."
             action={
-              <Link href="/screener" className="text-xs text-accent hover:underline">
-                Open screener →
-              </Link>
+              <div className="flex flex-col items-center gap-1.5">
+                <Link href="/screener" className="text-xs text-accent hover:underline">
+                  Open screener →
+                </Link>
+                <AskAiButton prompt="Show my best-fit targets and propose which ones are worth adding to the pipeline.">
+                  Ask the assistant for pipeline candidates
+                </AskAiButton>
+                <AskAiButton prompt={assistantPrompts.discoverCompanies()} send={false}>
+                  Find new companies in the live registries
+                </AskAiButton>
+              </div>
             }
           />
         </div>
       ) : (
-        <div className="mt-5 flex gap-3 overflow-x-auto pb-4">
+        <div className="mt-6 flex gap-3 overflow-x-auto pb-4">
           {STAGE_ORDER.map((stageId) => {
             const inStage = items.filter((i) => i.stage === stageId);
             return (

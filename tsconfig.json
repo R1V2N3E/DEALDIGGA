@@ -36,7 +36,21 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next-verify/types/**/*.ts",
-    ".next-verify/dev/types/**/*.ts"
+    ".next-verify/dev/types/**/*.ts",
+    ".next-p108/types/**/*.ts",
+    ".next-p108/dev/types/**/*.ts",
+    ".next-r08/types/**/*.ts",
+    ".next-r08/dev/types/**/*.ts",
+    ".next-r08b/types/**/*.ts",
+    ".next-r08b/dev/types/**/*.ts",
+    ".next-r09/types/**/*.ts",
+    ".next-r09/dev/types/**/*.ts",
+    ".next-r10/types/**/*.ts",
+    ".next-r10/dev/types/**/*.ts",
+    ".next-f10/types/**/*.ts",
+    ".next-f10/dev/types/**/*.ts",
+    ".next-r11/types/**/*.ts",
+    ".next-r11/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

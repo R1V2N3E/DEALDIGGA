@@ -1,10 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0a0e14"/>
-  <circle cx="32" cy="32" r="21" fill="none" stroke="#1d2733" stroke-width="3"/>
-  <circle cx="32" cy="32" r="13" fill="none" stroke="#1d2733" stroke-width="3"/>
-  <path d="M32 32 L47 17" stroke="#34d399" stroke-width="4" stroke-linecap="round"/>
-  <circle cx="32" cy="32" r="4.5" fill="#34d399"/>
-  <circle cx="47" cy="17" r="3" fill="#34d399"/>
-  <circle cx="21" cy="41" r="2.5" fill="#38bdf8"/>
-  <circle cx="42" cy="43" r="2" fill="#fbbf24"/>
+  <!-- DEALDIGGA favicon: simplified geometric mark — blue rounded "D" with a
+       white shovel silhouette in its negative space on #0b1220. -->
+  <rect width="64" height="64" rx="14" fill="#0b1220"/>
+  <path d="M16 10 h14 a22 22 0 0 1 0 44 h-14 z" fill="#3aa6f7"/>
+  <path d="M25 54 V37 q9 -13 18 0 v17 z" fill="#0b1220"/>
+  <path d="M34 27 q6.5 5.5 3.7 13 h-7.4 q-2.8 -7.5 3.7 -13 z" fill="#ffffff"/>
+  <rect x="32.4" y="40" width="3.2" height="10" rx="1.6" fill="#ffffff"/>
 </svg>

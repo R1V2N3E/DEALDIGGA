@@ -269,6 +269,94 @@ async function rgeWebsiteLookup(
   return undefined;
 }
 
+/**
+ * Criteria-based live discovery (R-11): one faceted page against the
+ * documented search API. NAF prefixes expand to the exact-code comma list
+ * the API accepts (activite_principale), departments map to the documented
+ * departement facet, headcount ranges to INSEE tranche codes. Active
+ * companies only. Returns the page plus the API's honest total match count.
+ */
+export interface FranceDiscoveryQuery {
+  /** NAF/NACE prefixes, e.g. "43" or "43.22" (expanded to exact NAF codes). */
+  naceCodes?: string[];
+  /** French département codes, e.g. "69" or "2A". */
+  departments?: string[];
+  employeesMin?: number;
+  employeesMax?: number;
+  /** Page size; default 10, capped at 20 (documented per_page ceiling 25). */
+  limit?: number;
+}
+
+export async function discoverFranceCompanies(
+  q: FranceDiscoveryQuery,
+): Promise<{ companies: NormalizedCompany[]; total: number; warnings: string[] }> {
+  const warnings: string[] = [];
+  const limit = Math.min(Math.max(1, q.limit ?? 10), 20);
+
+  const nafCodes = (q.naceCodes ?? []).flatMap(expandNafPrefix);
+  if (q.naceCodes?.length && nafCodes.length === 0) {
+    warnings.push(`no NAF codes match the prefix ${q.naceCodes.join(", ")}`);
+    return { companies: [], total: 0, warnings };
+  }
+  const tranches = tranchesForRange(q.employeesMin, q.employeesMax);
+
+  const params: Record<string, string | number | boolean | undefined> = {
+    etat_administratif: "A",
+    per_page: limit,
+    page: 1,
+    minimal: true,
+    include: "siege,dirigeants,finances",
+    activite_principale: nafCodes.length > 0 ? nafCodes.slice(0, 40).join(",") : undefined,
+    departement: q.departments?.length ? q.departments.join(",") : undefined,
+  };
+  if (
+    (q.employeesMin !== undefined || q.employeesMax !== undefined) &&
+    tranches.length > 0 &&
+    tranches.length < Object.keys(TRANCHES).length
+  ) {
+    params.tranche_effectif_salarie = tranches.join(",");
+  }
+  const url = `${SEARCH_BASE}?${qs(params)}`;
+  const res = await get<FrSearchResponse>(url);
+  if (res.status !== 200 || !res.data) {
+    throw new Error(`recherche-entreprises discovery: HTTP ${res.status}`);
+  }
+  const companies = (res.data.results ?? []).map((r) => normalize(r, url));
+  return { companies, total: res.data.total_results ?? companies.length, warnings };
+}
+
+/**
+ * Research lookup (R-08b): live name search without the thesis-driven
+ * active-only / headcount pre-filters — a researched company may be in any
+ * administrative state.
+ */
+export async function searchFranceByName(name: string, limit = 8): Promise<NormalizedCompany[]> {
+  const url = `${SEARCH_BASE}?${qs({
+    q: name,
+    per_page: Math.min(Math.max(1, limit), 25),
+    page: 1,
+    minimal: true,
+    include: "siege,dirigeants,finances",
+  })}`;
+  const res = await get<FrSearchResponse>(url);
+  if (res.status !== 200 || !res.data) throw new Error(`recherche-entreprises name search: HTTP ${res.status}`);
+  return (res.data.results ?? []).map((r) => normalize(r, url));
+}
+
+/** Fetch one company by SIREN (the id behind "FR:<siren>") via the search API. */
+export async function fetchFranceCompany(siren: string): Promise<NormalizedCompany | null> {
+  const url = `${SEARCH_BASE}?${qs({
+    q: siren,
+    per_page: 5,
+    minimal: true,
+    include: "siege,dirigeants,finances",
+  })}`;
+  const res = await get<FrSearchResponse>(url);
+  if (res.status !== 200 || !res.data) throw new Error(`recherche-entreprises SIREN lookup: HTTP ${res.status}`);
+  const hit = (res.data.results ?? []).find((r) => r.siren === siren);
+  return hit ? normalize(hit, url) : null;
+}
+
 export const franceConnector: Connector = {
   id: "recherche-entreprises",
   name: "Recherche d'entreprises (France)",

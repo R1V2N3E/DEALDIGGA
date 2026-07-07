@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Sidebar } from "@/components/sidebar";
 import { CommandPalette } from "@/components/command-palette";
+import { AssistantPanel } from "@/components/assistant/panel";
 import { ThemeSync } from "@/components/theme-sync";
 import { THEME_BOOT_SCRIPT } from "@/lib/theme";
 
@@ -17,9 +18,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: "DealScout — Acquisition OS", template: "%s · DealScout" },
+  title: { default: "DealDigga — Acquisition OS", template: "%s · DealDigga" },
   description:
-    "Deal-origination platform: scan public registries worldwide, score companies on acquisition quality, close probability and stand-out quality, and run your acquisition pipeline.",
+    "DealDigga digs up acquisition targets: scan public registries worldwide, score companies on buy-box fit and likelihood to sell, research them with AI, and run your acquisition pipeline.",
 };
 
 export default function RootLayout({
@@ -46,6 +47,8 @@ export default function RootLayout({
         <main className="ml-56 min-h-screen px-6 py-6 lg:px-8">{children}</main>
         {/* Global keyboard map + Cmd/Ctrl+K palette (ux charter §1.1). */}
         <CommandPalette />
+        {/* AI assistant panel, Cmd/Ctrl+J on every route (R-09). */}
+        <AssistantPanel />
         {/* Settings-KV → applied-theme reconciliation (R-05). */}
         <ThemeSync />
       </body>

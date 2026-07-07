@@ -297,7 +297,7 @@ export default function SettingsPage() {
               <Globe2 size={15} /> Live data connectors
             </span>
           }
-          subtitle="Every record in DealScout traces back to one of these public sources"
+          subtitle="Every record in DealDigga traces back to one of these public sources"
         />
         {connectors === null ? (
           <div className="flex items-center gap-2 p-4 text-sm text-ink-dim">

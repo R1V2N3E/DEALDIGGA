@@ -77,7 +77,7 @@ export function FirstRunSetup({ hasThesis, firstThesisId }: { hasThesis: boolean
           <span className="text-[11px] font-semibold uppercase tracking-widest">First scan</span>
         </div>
         <h2 className="mt-2 text-lg font-bold tracking-tight">
-          Point DealScout at the live registries
+          Point DealDigga at the live registries
         </h2>
         <p className="mt-1.5 text-sm leading-relaxed text-ink-dim">
           {hasThesis

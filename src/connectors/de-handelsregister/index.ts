@@ -1,6 +1,6 @@
 import type { NormalizedCompany } from "@/lib/types";
 import type { Connector, ConnectorSearchQuery, ConnectorSearchResult } from "../types";
-import { budgetRemaining, MAX_REQUESTS_PER_WINDOW, PortalBudgetError } from "./budget";
+import { budgetRemaining, budgetUsed, MAX_REQUESTS_PER_WINDOW, PortalBlockedError, PortalBudgetError } from "./budget";
 import { hitToNormalized, siToNormalized } from "./normalize";
 import { parseSiXml, type PortalHit } from "./parse";
 import { portalLookup } from "./portal";
@@ -130,8 +130,7 @@ export const deHandelsregisterConnector: Connector = {
    * Skips (returns {}) while our SI copy is <30 days old.
    */
   async enrich(company: NormalizedCompany): Promise<Partial<NormalizedCompany>> {
-    const reg = parseDeKey(company.registryKey);
-    if (!reg) return {};
+    if (!parseDeKey(company.registryKey)) return {};
 
     const officersProv = company.officers?.prov;
     if (officersProv?.source === "de-handelsregister") {
@@ -139,32 +138,12 @@ export const deHandelsregisterConnector: Connector = {
       if (Number.isFinite(age) && age < SI_MAX_AGE_MS) return {}; // fresh enough (memo cache rule)
     }
 
-    const matchesKey = (h: PortalHit) =>
-      h.courtCode === reg.courtCode &&
-      h.registerType === reg.registerType &&
-      h.registerNumber === reg.registerNumber;
-
     try {
-      const lookup = await portalLookup(
-        {
-          registerType: reg.registerType,
-          registerNumber: reg.registerNumber.replace(/[A-ZÄÖÜ]+$/, ""),
-          courtCode: reg.courtCode,
-          resultsPerPage: 25,
-        },
-        (hits) => {
-          const idx = hits.findIndex((h) => matchesKey(h) && h.siLinkId);
-          return idx >= 0 ? [idx] : [];
-        },
-      );
-      const entry = [...lookup.siByHit.entries()][0];
-      if (!entry) return {};
-      const [idx, xml] = entry;
-      const si = parseSiXml(xml);
-      const nc = si ? siToNormalized(si, { hit: lookup.hits[idx], fetchedAt: lookup.fetchedAt }) : null;
-      if (!nc || nc.registryKey !== company.registryKey) return {}; // identity mismatch — refuse
+      const found = await lookupDeCompanyByKey(company.registryKey);
+      // Depth requires the SI extract; a hit-list stub adds nothing new here.
+      if (!found?.viaSi) return {};
       // Return everything except the key (the caller persists the merge).
-      const { registryKey: _unused, country: _c, ...patch } = nc;
+      const { registryKey: _unused, country: _c, ...patch } = found.company;
       void _unused;
       void _c;
       return patch;
@@ -174,6 +153,119 @@ export const deHandelsregisterConnector: Connector = {
     }
   },
 };
+
+/**
+ * Shared register-number lookup (enrich + R-08b research fetch): search the
+ * exact court + register number, download the SI extract for the matching
+ * hit and parse it. Falls back to the identity stub from the hit list when
+ * the SI download fails (`viaSi: false`). Throws PortalBudgetError /
+ * PortalBlockedError — callers decide how to surface them.
+ */
+async function lookupDeCompanyByKey(
+  registryKey: string,
+): Promise<{ company: NormalizedCompany; viaSi: boolean } | null> {
+  const reg = parseDeKey(registryKey);
+  if (!reg) return null;
+
+  const matchesKey = (h: PortalHit) =>
+    h.courtCode === reg.courtCode &&
+    h.registerType === reg.registerType &&
+    h.registerNumber === reg.registerNumber;
+
+  const lookup = await portalLookup(
+    {
+      registerType: reg.registerType,
+      registerNumber: reg.registerNumber.replace(/[A-ZÄÖÜ]+$/, ""),
+      courtCode: reg.courtCode,
+      resultsPerPage: 25,
+    },
+    (hits) => {
+      const idx = hits.findIndex((h) => matchesKey(h) && h.siLinkId);
+      return idx >= 0 ? [idx] : [];
+    },
+  );
+
+  const entry = [...lookup.siByHit.entries()][0];
+  if (entry) {
+    const [idx, xml] = entry;
+    const si = parseSiXml(xml);
+    const nc = si ? siToNormalized(si, { hit: lookup.hits[idx], fetchedAt: lookup.fetchedAt }) : null;
+    if (nc && nc.registryKey === registryKey) return { company: nc, viaSi: true };
+    // Identity mismatch on the parsed SI — refuse it, try the stub path.
+  }
+  const hit = lookup.hits.find(matchesKey);
+  const stub = hit ? hitToNormalized(hit, lookup.fetchedAt) : null;
+  return stub && stub.registryKey === registryKey ? { company: stub, viaSi: false } : null;
+}
+
+/** Portal units a research fetch needs (search ≈3 + SI download 1–2). */
+const FETCH_MIN_BUDGET = 6;
+
+export type DeSearchUnavailableReason = "budget_exhausted" | "blocked" | "error";
+
+export interface DeNameSearchOk {
+  ok: true;
+  companies: NormalizedCompany[];
+  warnings: string[];
+}
+
+export interface DeSearchUnavailable {
+  ok: false;
+  reason: DeSearchUnavailableReason;
+  detail: string;
+}
+
+/**
+ * Research name search (R-08b): ONE budgeted portal keyword search returning
+ * identity stubs from the hit list (no SI spent — depth comes with the
+ * ingest/enrich step). Never throws for budget/block conditions: they come
+ * back as a typed unavailable result so callers can tell the user honestly
+ * to try later.
+ */
+export async function searchDeHandelsregisterByName(
+  name: string,
+  limit = 8,
+): Promise<DeNameSearchOk | DeSearchUnavailable> {
+  const keyword = name.trim();
+  if (keyword.length < 3) {
+    return { ok: true, companies: [], warnings: ["de-handelsregister: query too short for a register search"] };
+  }
+  if (budgetRemaining() < SEARCH_MIN_BUDGET) {
+    return {
+      ok: false,
+      reason: "budget_exhausted",
+      detail: `hourly portal budget too low for a search (${budgetRemaining()}/${MAX_REQUESTS_PER_WINDOW} left; ToS cap 60/h) — try again later`,
+    };
+  }
+  try {
+    const lookup = await portalLookup({ keywords: keyword, keywordOption: 1, resultsPerPage: 25 }, () => []);
+    const companies: NormalizedCompany[] = [];
+    const warnings = [...lookup.warnings];
+    for (const hit of lookup.hits.slice(0, limit)) {
+      const nc = hitToNormalized(hit, lookup.fetchedAt);
+      if (nc) companies.push(nc);
+      else warnings.push(`de-handelsregister: hit "${hit.name}" (Amtsgericht ${hit.court}) has no known court code — skipped`);
+    }
+    return { ok: true, companies, warnings };
+  } catch (err) {
+    if (err instanceof PortalBudgetError) return { ok: false, reason: "budget_exhausted", detail: err.message };
+    if (err instanceof PortalBlockedError) return { ok: false, reason: "blocked", detail: err.message };
+    return { ok: false, reason: "error", detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Research fetch (R-08b): full record (SI extract, ≈4 budget units) for one
+ * DE:… registry key; identity stub when only the hit list is retrievable.
+ * Throws PortalBudgetError before spending anything when the budget window
+ * cannot cover the flow.
+ */
+export async function fetchDeHandelsregisterCompany(registryKey: string): Promise<NormalizedCompany | null> {
+  if (!parseDeKey(registryKey)) return null;
+  if (budgetRemaining() < FETCH_MIN_BUDGET) throw new PortalBudgetError(budgetUsed());
+  const found = await lookupDeCompanyByKey(registryKey);
+  return found?.company ?? null;
+}
 
 export { backfillGermanStubs, chooseBackfillMatch, findGermanGleifStubs } from "./backfill";
 export type { BackfillReport } from "./backfill";

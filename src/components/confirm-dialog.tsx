@@ -116,7 +116,7 @@ function ConfirmDialogContent({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
+      className="anim-fade-in fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
       onClick={() => !busy && onCancel()}
     >
       <div
@@ -127,7 +127,7 @@ function ConfirmDialogContent({
         tabIndex={-1}
         onKeyDown={handleKeyDown}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md outline-none"
+        className="anim-fade-up w-full max-w-md outline-none"
       >
         <Card className="shadow-modal">
           <div className="p-4">

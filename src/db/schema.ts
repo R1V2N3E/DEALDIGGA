@@ -365,6 +365,37 @@ export const settings = sqliteTable("settings", {
 });
 
 /**
+ * AI agent runs (R-08). One row per agent invocation so the UI can render
+ * history. Confidential class (join rule §1.1): the transcript/answer may
+ * reference pipeline and thesis associations — treat like `documents`
+ * content for the §3.3 encryption and §7.4 export-exclusion lists.
+ * transcript_json holds displayed content + references only (AI charter
+ * §3.2); raw prompts are never stored — input_hash is their SHA-256.
+ */
+export const agentRuns = sqliteTable(
+  "agent_runs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    startedAt: text("started_at").notNull(),
+    finishedAt: text("finished_at"),
+    status: text("status").notNull(), // running | done | error
+    /** The operator's request, verbatim. */
+    question: text("question").notNull(),
+    provider: text("provider").notNull(),
+    model: text("model"),
+    live: integer("live", { mode: "boolean" }).notNull().default(false),
+    /** SHA-256 of the full prompt-input snapshot (charter §3.2); null on fallback runs. */
+    inputHash: text("input_hash"),
+    /** JSON AgentTranscriptEntry[] — user/assistant text, tool calls with evidence refs. */
+    transcriptJson: text("transcript_json").notNull().default("[]"),
+    /** JSON ProposedAction[] — gated ACT proposals with confirmation status. */
+    proposalsJson: text("proposals_json").notNull().default("[]"),
+    error: text("error"),
+  },
+  (t) => [index("agent_runs_started_idx").on(t.startedAt)],
+);
+
+/**
  * Append-only audit trail (security charter §7.1). Internal class.
  * App code inserts only — never updates or deletes rows. `detail` holds
  * references (key names, counts, filters), never confidential payloads.

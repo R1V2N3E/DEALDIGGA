@@ -1,4 +1,4 @@
-# DealScout UX & Design Charter
+# DealDigga UX & Design Charter
 
 | | |
 |---|---|

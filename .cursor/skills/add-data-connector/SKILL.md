@@ -2,7 +2,7 @@
 name: add-data-connector
 description: >-
   Step-by-step workflow for adding a new public business-registry connector to
-  DealScout — fetching, parsing, rate limiting, per-field provenance, entity
+  DealDigga — fetching, parsing, rate limiting, per-field provenance, entity
   resolution into the company graph, and safe live testing. Use when
   implementing or modifying anything under src/connectors, adding a registry
   source such as Handelsregister, Bundesanzeiger, Unternehmensregister, or an

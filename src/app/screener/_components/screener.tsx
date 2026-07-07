@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { Button, EmptyState, Input, Select, Spinner, cn } from "@/components/ui";
+import { AskAiButton } from "@/components/assistant/ask-ai";
 import { DataTable } from "@/components/data-table";
 import {
   ActiveFilterChips,
@@ -54,6 +55,7 @@ import {
   type ScreenerSortId,
   type ScreenerState,
 } from "@/lib/screener-params";
+import { assistantPrompts, openAssistant } from "@/lib/assistant";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { buildScreenerColumns, ScoreBreakdown } from "./columns";
 import { SavedViewsMenu } from "./saved-views";
@@ -462,7 +464,7 @@ export function Screener({
       }
       const blob = await res.blob();
       const disposition = res.headers.get("Content-Disposition") ?? "";
-      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "dealscout-export.csv";
+      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? "dealdigga-export.csv";
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -486,41 +488,24 @@ export function Screener({
     requestAddToPipeline(ids);
   }, [selectedIds, focusIndex, getRow, requestAddToPipeline]);
 
-  // ---------------------------------------------------------------- analyst
+  // ------------------------------------------------- NL filter box (R-09)
+  // The agent translates intent into real screener filters; the panel
+  // navigates to the resulting URL state on completion (S6 stays the source
+  // of truth). No AI logic here — the assistant owns the run.
 
   const [question, setQuestion] = useState("");
-  const [asking, setAsking] = useState(false);
-  const [interpretation, setInterpretation] = useState<string | null>(null);
+  // Honest hand-off state (U6): the run streams in the assistant panel; the
+  // box acknowledges the hand-off briefly instead of pretending to think.
+  const [handedOff, setHandedOff] = useState(false);
 
-  const askAnalyst = useCallback(async () => {
-    if (!question.trim()) return;
-    setAsking(true);
-    setInterpretation(null);
-    try {
-      const res = await fetch("/api/analyst", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
-      });
-      const data = (await res.json()) as {
-        parsed?: { countries?: string[]; keywords?: string[]; interpretation: string };
-      };
-      if (data.parsed) {
-        setInterpretation(data.parsed.interpretation);
-        updateState(
-          {
-            countries: data.parsed.countries ?? [],
-            q: data.parsed.keywords?.[0] ?? "",
-            sort: "dealScore",
-            dir: "desc",
-          },
-          "push",
-        );
-      }
-    } finally {
-      setAsking(false);
-    }
-  }, [question, updateState]);
+  const askAgent = useCallback(() => {
+    const text = question.trim();
+    if (!text) return;
+    openAssistant({ prompt: assistantPrompts.screenFromText(text), send: true, mode: "screen" });
+    setQuestion("");
+    setHandedOff(true);
+    window.setTimeout(() => setHandedOff(false), 4000);
+  }, [question]);
 
   // ------------------------------------------------------------ facet chips
 
@@ -880,26 +865,27 @@ export function Screener({
         {state.thesis !== undefined ? <ScanButton thesisId={state.thesis} variant="outline" /> : null}
       </div>
 
-      {/* Analyst + active filters */}
+      {/* NL filter authoring (R-09) + active filters */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-64 flex-1 items-center gap-2 md:max-w-xl">
           <Sparkles size={14} aria-hidden className="shrink-0 text-accent" />
           <Input
-            placeholder='Ask the analyst: "plumbing companies in Norway, owner 60+"'
-            aria-label="Ask the analyst"
+            placeholder='Describe a screen: "plumbing companies in Norway, owner 60+"'
+            aria-label="Describe a screen in natural language"
+            title="The assistant translates this into screener filters and applies them as URL state"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void askAnalyst()}
+            onKeyDown={(e) => e.key === "Enter" && askAgent()}
           />
-          <Button variant="outline" onClick={() => void askAnalyst()} disabled={asking}>
-            {asking ? <Spinner className="size-3.5" /> : "Ask"}
+          <Button variant="outline" onClick={askAgent} disabled={!question.trim()}>
+            Ask
           </Button>
+          {handedOff ? (
+            <span className="anim-fade-in shrink-0 text-[11px] text-ink-faint" role="status">
+              Translating in the assistant panel — filters apply when it finishes
+            </span>
+          ) : null}
         </div>
-        {interpretation ? (
-          <span className="max-w-full truncate text-xs text-ink-dim" title={interpretation}>
-            AI read: {interpretation}
-          </span>
-        ) : null}
         <ActiveFilterChips chips={chips} />
       </div>
 
@@ -961,23 +947,36 @@ export function Screener({
                   title="No companies ingested yet"
                   body="The universe is empty because no registry scan has run. Create a buy-box and scan — live registry data lands here, never samples."
                   action={
-                    state.thesis !== undefined ? (
-                      <ScanButton thesisId={state.thesis} variant="primary" />
-                    ) : (
-                      <Button variant="primary" onClick={() => router.push("/theses")}>
-                        Create a buy-box
-                      </Button>
-                    )
+                    <div className="flex flex-col items-center gap-1.5">
+                      {state.thesis !== undefined ? (
+                        <ScanButton thesisId={state.thesis} variant="primary" />
+                      ) : (
+                        <Button variant="primary" onClick={() => router.push("/theses")}>
+                          Create a buy-box
+                        </Button>
+                      )}
+                      <AskAiButton prompt={assistantPrompts.discoverCompanies()} send={false}>
+                        Find new companies in the live registries
+                      </AskAiButton>
+                    </div>
                   }
                 />
               ) : (
                 <EmptyState
                   title="No companies match these filters"
-                  body="Every active filter is shown above — remove one, or clear them all to see the full universe."
+                  body="Every active filter is shown above — remove one, clear them all, or search the public registries live for companies that are not in your database yet."
                   action={
-                    <Button variant="primary" onClick={clearAllFilters}>
-                      Clear all filters
-                    </Button>
+                    <div className="flex flex-col items-center gap-1.5">
+                      <Button variant="primary" onClick={clearAllFilters}>
+                        Clear all filters
+                      </Button>
+                      <AskAiButton prompt={assistantPrompts.discoverCompanies()} send={false}>
+                        Find new companies in the live registries
+                      </AskAiButton>
+                      <AskAiButton prompt="Screen the universe for: " send={false} mode="screen">
+                        Describe the screen to the assistant instead
+                      </AskAiButton>
+                    </div>
                   }
                 />
               )

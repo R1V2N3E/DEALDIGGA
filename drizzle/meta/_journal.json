@@ -71,6 +71,13 @@
       "when": 1783408985504,
       "tag": "0009_glorious_veda",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1783427869069,
+      "tag": "0010_flashy_shinobi_shaw",
+      "breakpoints": true
     }
   ]
 }

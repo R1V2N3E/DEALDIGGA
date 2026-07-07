@@ -39,6 +39,16 @@
   --overlay: rgb(0 0 0 / 0.5);
   --shadow-1: 0 4px 12px rgb(0 0 0 / 0.4);
   --shadow-2: 0 8px 30px rgb(0 0 0 / 0.5);
+  /* Motion system (R-10): three durations + one ease, shared by every
+   * transition/animation. Identical across themes (parity test), disabled
+   * wholesale under prefers-reduced-motion below. */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Brand hero veil: how strongly the DEALDIGGA hero art is dimmed toward
+   * bg-base behind the chat greeting (keeps text contrast honest). */
+  --hero-veil: 55%;
 }
 
 /*
@@ -76,6 +86,12 @@
   --overlay: rgb(0 0 0 / 0.35);
   --shadow-1: 0 4px 12px rgb(0 0 0 / 0.1);
   --shadow-2: 0 8px 30px rgb(0 0 0 / 0.18);
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* The hero art is a dark graphic: veil it much harder on white. */
+  --hero-veil: 92%;
 }
 
 @theme inline {
@@ -246,4 +262,179 @@ body {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+/*
+ * Motion system (R-10). One vocabulary for the whole app: enter animations
+ * (fade-up, slide-in), streaming shimmer, the thinking indicator and hover
+ * lifts — all driven by the --motion-* tokens above and disabled together
+ * under prefers-reduced-motion (bottom of this file).
+ */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes slide-in-right {
+  from {
+    opacity: 0.4;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+@keyframes shimmer-sweep {
+  from {
+    background-position: -200% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+@keyframes thinking-bounce {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/*
+ * Fill mode is `backwards`, never `both`/`forwards`: a retained transform
+ * would keep generating a containing block and silently re-anchor
+ * position:fixed descendants (dialogs, scrims, bulk bars).
+ */
+.anim-fade-up {
+  animation: fade-up var(--motion-slow) var(--motion-ease) backwards;
+}
+.anim-fade-in {
+  animation: fade-in var(--motion-base) var(--motion-ease) backwards;
+}
+.anim-slide-in-right {
+  animation: slide-in-right var(--motion-slow) var(--motion-ease) backwards;
+}
+/* Staggered card reveals: each of the first 8 children lands 40ms apart. */
+.anim-stagger > * {
+  animation: fade-up var(--motion-slow) var(--motion-ease) backwards;
+}
+.anim-stagger > :nth-child(2) {
+  animation-delay: 40ms;
+}
+.anim-stagger > :nth-child(3) {
+  animation-delay: 80ms;
+}
+.anim-stagger > :nth-child(4) {
+  animation-delay: 120ms;
+}
+.anim-stagger > :nth-child(5) {
+  animation-delay: 160ms;
+}
+.anim-stagger > :nth-child(6) {
+  animation-delay: 200ms;
+}
+.anim-stagger > :nth-child(7) {
+  animation-delay: 240ms;
+}
+.anim-stagger > :nth-child(n + 8) {
+  animation-delay: 280ms;
+}
+
+/* Streaming shimmer: gradient sweep over skeletons and running step cards. */
+.shimmer {
+  background-image: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--fg) 7%, transparent) 50%,
+    transparent 70%
+  );
+  background-size: 200% 100%;
+  animation: shimmer-sweep 1.6s linear infinite;
+}
+
+/* Animated thinking indicator (three dots). */
+.thinking-dots span {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--fg-muted);
+  animation: thinking-bounce 1.2s var(--motion-ease) infinite;
+}
+.thinking-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.thinking-dots span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* Subtle hover lift for interactive cards (chat results, suggestion chips). */
+.card-lift {
+  transition:
+    transform var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease);
+}
+.card-lift:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-1);
+}
+
+/*
+ * Brand hero backdrop (chat greeting). The art is veiled toward bg-base by
+ * --hero-veil per theme and always fades out before content begins, so text
+ * contrast never depends on the image.
+ */
+.brand-hero {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+.brand-hero > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.brand-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, transparent 20%, var(--bg-base) 96%),
+    color-mix(in srgb, var(--bg-base) var(--hero-veil), transparent);
+}
+
+/*
+ * A11y hard rule (R-10): all non-essential motion collapses when the user
+ * asks for reduced motion. Busy states remain perceivable through their
+ * text labels ("Working…", "Scanning…"), never through animation alone.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

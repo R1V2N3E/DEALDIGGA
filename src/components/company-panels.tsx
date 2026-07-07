@@ -14,6 +14,8 @@ import {
 import { Badge, Button, Card, CardHeader, Input, Label, Select, Spinner, cn } from "./ui";
 import { ConfidenceIndicator, FlagChip, ScoreRing, StatusBadge } from "./score";
 import { EvidenceTree } from "./evidence-tree";
+import { AskAiButton } from "./assistant/ask-ai";
+import { assistantPrompts } from "@/lib/assistant";
 import { computeDeal, DEFAULT_DEAL_ASSUMPTIONS } from "@/lib/valuation";
 import { dcMultiplier, type RegistryMeta } from "@/lib/evidence";
 import { formatMoney, formatDateTime } from "@/lib/format";
@@ -97,7 +99,16 @@ export interface ScoreRowProps {
   computedAt: string;
 }
 
-export function ScorePanel({ scores, meta }: { scores: ScoreRowProps[]; meta?: RegistryMeta }) {
+export function ScorePanel({
+  scores,
+  meta,
+  companyName,
+}: {
+  scores: ScoreRowProps[];
+  meta?: RegistryMeta;
+  /** Enables the "Explain this score" assistant affordance (R-09). */
+  companyName?: string;
+}) {
   const [selected, setSelected] = useState(0);
   const withResult = scores.filter((s) => s.result);
   if (withResult.length === 0) {
@@ -173,6 +184,17 @@ export function ScorePanel({ scores, meta }: { scores: ScoreRowProps[]; meta?: R
       )}
 
       <div className="flex flex-col gap-4 p-4">
+        {/* Assistant affordance (R-09): narrated walk-through of this evidence. */}
+        {companyName ? (
+          <div className="-mb-2 flex justify-end">
+            <AskAiButton
+              prompt={assistantPrompts.explainScore(companyName, s.thesisName)}
+              title="Ask the assistant to walk through this score's factors, gates and missing data"
+            >
+              Explain this score
+            </AskAiButton>
+          </div>
+        ) : null}
         {/* U2 levels 2–4: dimension → pillar → factor → §7.5 evidence detail. */}
         <EvidenceTree result={r} meta={meta} />
         {r.dealScore !== undefined && r.dealScoreRaw !== undefined ? (
@@ -280,11 +302,27 @@ export function AiWorkspace({
       {error ? <div className="border-b border-edge px-4 py-2 text-xs text-rose2">{error}</div> : null}
       <div className="max-h-[560px] overflow-y-auto px-5 py-4">
         {busy && !current ? (
-          <div className="flex items-center gap-2 py-10 text-sm text-ink-dim">
-            <Spinner /> Composing from registry evidence…
+          // Progressive state (R-10): typeset skeleton shimmer while the
+          // document composes — the busy label stays for reduced-motion users.
+          <div className="anim-fade-in py-2">
+            <div className="flex items-center gap-2 pb-4 text-sm text-ink-dim">
+              <Spinner /> Composing from registry evidence…
+            </div>
+            <div className="flex flex-col gap-2.5" aria-hidden>
+              <div className="shimmer h-4 w-1/3 rounded-sm bg-panel2" />
+              <div className="shimmer h-3 w-full rounded-sm bg-panel2" />
+              <div className="shimmer h-3 w-11/12 rounded-sm bg-panel2" />
+              <div className="shimmer h-3 w-4/5 rounded-sm bg-panel2" />
+              <div className="shimmer mt-3 h-4 w-1/4 rounded-sm bg-panel2" />
+              <div className="shimmer h-3 w-full rounded-sm bg-panel2" />
+              <div className="shimmer h-3 w-2/3 rounded-sm bg-panel2" />
+            </div>
           </div>
         ) : current ? (
           <>
+            {busy ? (
+              <div className="shimmer mb-3 h-1.5 w-full rounded-full bg-panel2" aria-hidden />
+            ) : null}
             {tab === "letter" ? (
               <pre className="whitespace-pre-wrap font-sans text-[13px] leading-relaxed text-ink">
                 {current.content}

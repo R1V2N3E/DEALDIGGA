@@ -632,10 +632,10 @@ export interface RobotsRules {
 /**
  * Minimal robots.txt parser (charter §5.5: honor robots for anything beyond
  * a single homepage probe). Applies the most specific group: our UA token
- * ("dealscout") if present, else "*". Longest matching rule wins; ties go to
+ * ("dealdigga") if present, else "*". Longest matching rule wins; ties go to
  * allow. Empty disallow = allow all.
  */
-export function parseRobots(body: string, userAgentToken = "dealscout"): RobotsRules {
+export function parseRobots(body: string, userAgentToken = "dealdigga"): RobotsRules {
   interface Group {
     agents: string[];
     rules: { allow: boolean; path: string }[];

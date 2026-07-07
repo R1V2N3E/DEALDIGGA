@@ -5,6 +5,8 @@ export default defineConfig({
   out: "./drizzle",
   dialect: "sqlite",
   dbCredentials: {
-    url: process.env.DEALSCOUT_DB_PATH ?? "./data/dealscout.db",
+    // DEALDIGGA_* is canonical since the F-10 rename; DEALSCOUT_* kept as
+    // fallback. The db filename keeps the old name on purpose (live installs).
+    url: process.env.DEALDIGGA_DB_PATH ?? process.env.DEALSCOUT_DB_PATH ?? "./data/dealscout.db",
   },
 });

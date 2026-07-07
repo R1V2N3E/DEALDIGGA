@@ -335,7 +335,7 @@ export function EvidencePopover({
       <summary className="cursor-pointer list-none rounded-sm outline-offset-2 focus-visible:outline focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {children}
       </summary>
-      <div className="absolute left-0 top-full z-30 mt-1 w-80 rounded-lg border border-edge2 bg-panel2 p-3 shadow-pop">
+      <div className="anim-fade-up absolute left-0 top-full z-30 mt-1 w-80 rounded-lg border border-edge2 bg-panel2 p-3 shadow-pop">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="text-xs font-semibold text-ink">{factor.label}</div>

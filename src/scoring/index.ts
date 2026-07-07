@@ -1,5 +1,5 @@
 /**
- * DealScout scoring engine — canonical model per docs/evaluation-framework.md.
+ * DealDigga scoring engine — canonical model per docs/evaluation-framework.md.
  *
  * Pure and deterministic: `computeDealScore(company, buyBox, asOf)` is a
  * function of its inputs only — no network, no DB, no AI, no clock reads

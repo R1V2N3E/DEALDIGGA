@@ -13,6 +13,8 @@ import {
   scoreColor,
 } from "@/components/score";
 import { cn } from "@/components/ui";
+import { AskAiButton } from "@/components/assistant/ask-ai";
+import { assistantPrompts } from "@/lib/assistant";
 import {
   ageBracket,
   formatApproxEur,
@@ -319,6 +321,14 @@ export function ScoreBreakdown({ row }: { row: ScreenerRow }) {
         ) : null}
         {score.dc !== null ? <ConfidenceIndicator dc={score.dc} showValue /> : null}
         {score.statusReason ? <span className="text-ink-faint">· {score.statusReason}</span> : null}
+        {/* Assistant affordance (R-09): narrated walk-through of this score. */}
+        <AskAiButton
+          prompt={assistantPrompts.explainScore(row.name)}
+          className="ml-auto"
+          title="Ask the assistant to walk through this score's factors, gates and missing data"
+        >
+          Explain this score
+        </AskAiButton>
       </div>
       {score.flags.length > 0 ? <FlagChips flags={score.flags} max={6} /> : null}
       <div className="grid gap-3 md:grid-cols-3">

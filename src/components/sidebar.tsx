@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
@@ -11,12 +12,15 @@ import {
   Radar,
   Search,
   Settings,
+  Sparkles,
 } from "lucide-react";
 import { cn } from "./ui";
 import { OPEN_PALETTE_EVENT, useModKey } from "./command-palette";
+import { openAssistant } from "@/lib/assistant";
 
 const NAV = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/", label: "Home", icon: Sparkles },
+  { href: "/overview", label: "Overview", icon: LayoutDashboard },
   { href: "/screener", label: "Screener", icon: Radar },
   { href: "/theses", label: "Buy-Boxes", icon: Crosshair },
   { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
@@ -46,22 +50,27 @@ export function Sidebar() {
   return (
     <aside className="fixed inset-y-0 left-0 z-20 flex w-56 flex-col border-r border-edge bg-panel/60 backdrop-blur">
       <Link href="/" className="flex items-center gap-2.5 px-4 py-4">
-        <svg width="28" height="28" viewBox="0 0 64 64" aria-hidden>
-          <rect width="64" height="64" rx="14" fill="var(--surface-1)" />
-          <circle cx="32" cy="32" r="21" fill="none" stroke="var(--border-strong)" strokeWidth="3" />
-          <circle cx="32" cy="32" r="13" fill="none" stroke="var(--border-strong)" strokeWidth="3" />
-          <path d="M32 32 L47 17" stroke="var(--accent)" strokeWidth="4" strokeLinecap="round" />
-          <circle cx="32" cy="32" r="4.5" fill="var(--accent)" />
-          <circle cx="47" cy="17" r="3" fill="var(--accent)" />
-        </svg>
+        {/* DEALDIGGA mark (public/brand) — the favicon in src/app/icon.svg is
+            the simplified geometric version of the same mark. */}
+        <Image
+          src="/brand/dealdigga-mark.png"
+          alt=""
+          width={28}
+          height={28}
+          priority
+          className="rounded-lg"
+          aria-hidden
+        />
         <div>
-          <div className="text-sm font-bold tracking-tight">DealScout</div>
+          <div className="text-sm font-bold uppercase tracking-tight">
+            Deal<span className="text-ink-dim">Digga</span>
+          </div>
           <div className="text-[10px] uppercase tracking-widest text-ink-faint">Acquisition OS</div>
         </div>
       </Link>
 
       {/* Palette affordance for mouse users; the shortcut stays primary (§1.1). */}
-      <div className="px-2">
+      <div className="flex flex-col gap-1 px-2">
         <button
           type="button"
           onClick={() => window.dispatchEvent(new Event(OPEN_PALETTE_EVENT))}
@@ -71,6 +80,18 @@ export function Sidebar() {
           Search…
           <kbd className="ml-auto rounded border border-edge2 bg-panel px-1 py-px font-mono text-[10px] text-ink-faint">
             {mod}K
+          </kbd>
+        </button>
+        {/* Assistant affordance (R-09); Cmd/Ctrl+J stays primary. */}
+        <button
+          type="button"
+          onClick={() => openAssistant()}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-edge2 bg-panel2/50 px-3 py-1.5 text-[13px] text-ink-faint transition-colors hover:border-edge2 hover:text-ink-dim"
+        >
+          <Sparkles size={13} aria-hidden />
+          Assistant…
+          <kbd className="ml-auto rounded border border-edge2 bg-panel px-1 py-px font-mono text-[10px] text-ink-faint">
+            {mod}J
           </kbd>
         </button>
       </div>

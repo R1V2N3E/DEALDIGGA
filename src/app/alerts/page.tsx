@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Bell, CheckCheck, Radar, Sparkles, TrendingUp } from "lucide-react";
 import { Badge, Button, Card, EmptyState, Spinner, cn } from "@/components/ui";
+import { AskAiButton } from "@/components/assistant/ask-ai";
+import { assistantPrompts } from "@/lib/assistant";
 import { timeAgo } from "@/lib/format";
 
 interface Alert {
@@ -64,9 +66,19 @@ export default function AlertsPage() {
             Signals from every scan: new matches, score moves, sync summaries. {unread} unread.
           </p>
         </div>
-        <Button onClick={markAll} disabled={unread === 0}>
-          <CheckCheck size={14} /> Mark all read
-        </Button>
+        <div className="flex items-center gap-2">
+          {/* Assistant affordance (R-09): triage grouped by urgency. */}
+          <AskAiButton
+            prompt={assistantPrompts.triageAlerts()}
+            className="px-2.5 py-1.5 text-xs"
+            title="Ask the assistant to group unread alerts by urgency and suggest next steps"
+          >
+            Triage my alerts
+          </AskAiButton>
+          <Button onClick={markAll} disabled={unread === 0}>
+            <CheckCheck size={14} /> Mark all read
+          </Button>
+        </div>
       </div>
 
       <div className="mt-4 flex gap-2">
@@ -97,6 +109,11 @@ export default function AlertsPage() {
               icon={<Bell size={28} />}
               title="No alerts yet"
               body="Run a scan — the watchtower reports new matches and score changes here."
+              action={
+                <AskAiButton prompt="Run a registry scan for my active buy-box so the watchtower has fresh signals to report.">
+                  Have the assistant run a scan
+                </AskAiButton>
+              }
             />
           </div>
         ) : (

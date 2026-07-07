@@ -1,7 +1,7 @@
 ---
 name: ma-domain
 description: >-
-  Condensed M&A and DACH-registry domain knowledge for DealScout — EBITDA vs
+  Condensed M&A and DACH-registry domain knowledge for DealDigga — EBITDA vs
   SDE, valuation multiples, LBO sanity math, succession signals, German
   registry structure (Handelsregister, Bundesanzeiger, HGB size classes), and
   GDPR/UWG constraints on personal data and outreach. Use when implementing or
@@ -11,7 +11,7 @@ description: >-
 
 # M&A Domain Knowledge
 
-Reference for building DealScout features. The numbers below are screening heuristics for pipeline ranking — always label outputs as estimates, never as valuations or legal advice.
+Reference for building DealDigga features. The numbers below are screening heuristics for pipeline ranking — always label outputs as estimates, never as valuations or legal advice.
 
 ## Earnings metrics
 

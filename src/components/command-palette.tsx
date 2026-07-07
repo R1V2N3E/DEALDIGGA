@@ -16,6 +16,7 @@ import {
   Bookmark,
   CornerDownLeft,
   Crosshair,
+  Globe,
   KanbanSquare,
   LayoutDashboard,
   Link as LinkIcon,
@@ -23,6 +24,7 @@ import {
   Radar,
   Search,
   Settings,
+  Sparkles,
   SunMoon,
   X,
 } from "lucide-react";
@@ -38,6 +40,7 @@ import {
   type NavTarget,
 } from "@/lib/palette";
 import { savedViewHref, type SavedViewDto } from "@/lib/screener-params";
+import { assistantPrompts, openAssistant } from "@/lib/assistant";
 import type { Tier } from "@/lib/types";
 
 /**
@@ -49,10 +52,11 @@ import type { Tier } from "@/lib/types";
  */
 
 /** Sidebar (or anything else) can open the palette without prop drilling. */
-export const OPEN_PALETTE_EVENT = "dealscout:open-palette";
+export const OPEN_PALETTE_EVENT = "dealdigga:open-palette";
 
 const NAV_ICONS: Record<string, typeof Radar> = {
-  dashboard: LayoutDashboard,
+  home: Sparkles,
+  overview: LayoutDashboard,
   screener: Radar,
   theses: Crosshair,
   pipeline: KanbanSquare,
@@ -81,7 +85,7 @@ function Kbd({ children }: { children: ReactNode }) {
 
 /** Safe quick actions (§1.1): pure data — behavior lives in runAction. */
 interface ActionItem {
-  id: "add-pipeline" | "new-thesis" | "copy-link" | "toggle-theme";
+  id: "ask-assistant" | "discover-live" | "add-pipeline" | "new-thesis" | "copy-link" | "toggle-theme";
   label: string;
   keywords: string[];
   icon: typeof Radar;
@@ -293,6 +297,13 @@ export function CommandPalette() {
   }, [pathname]);
 
   const actions = useMemo<ActionItem[]>(() => {
+    // R-11: live discovery is reachable from anywhere via the palette.
+    const discoverLive: ActionItem = {
+      id: "discover-live",
+      label: "Search registries live…",
+      keywords: ["discover", "find new companies", "live", "registry", "brreg", "ingest"],
+      icon: Globe,
+    };
     const addPipeline: ActionItem = {
       id: "add-pipeline",
       label: "Add this company to the pipeline",
@@ -319,12 +330,27 @@ export function CommandPalette() {
       icon: SunMoon,
     };
     return companyId !== null
-      ? [addPipeline, newThesis, copyLink, toggleTheme]
-      : [newThesis, copyLink, toggleTheme];
+      ? [discoverLive, addPipeline, newThesis, copyLink, toggleTheme]
+      : [discoverLive, newThesis, copyLink, toggleTheme];
   }, [companyId]);
 
   const runAction = useCallback(
     async (id: ActionItem["id"]) => {
+      if (id === "ask-assistant") {
+        // Ask-or-jump: whatever was typed becomes the assistant prompt.
+        const prompt = query.trim();
+        close();
+        openAssistant(prompt ? { prompt, send: true } : {});
+        return;
+      }
+      if (id === "discover-live") {
+        // R-11: typed criteria run immediately; otherwise the discovery
+        // template lands in the composer for the user to complete.
+        const criteria = query.trim();
+        close();
+        openAssistant({ prompt: assistantPrompts.discoverCompanies(criteria), send: criteria.length > 0 });
+        return;
+      }
       if (id === "new-thesis") {
         close();
         router.push("/theses?new=1");
@@ -368,7 +394,7 @@ export function CommandPalette() {
         setActionBusy(false);
       }
     },
-    [companyId, close, router],
+    [companyId, close, router, query],
   );
 
   // ------------------------------------------------------- filtered list
@@ -390,14 +416,30 @@ export function CommandPalette() {
     [actions, query],
   );
 
+  // Ask-or-jump (R-09): the assistant entry always matches — whatever was
+  // typed can be handed over as a question instead of a jump.
+  const askItem = useMemo<PaletteItem>(
+    () => ({
+      kind: "action",
+      action: {
+        id: "ask-assistant",
+        label: q ? `Ask the assistant: “${q}”` : "Ask the AI assistant",
+        keywords: [],
+        icon: Sparkles,
+      },
+    }),
+    [q],
+  );
+
   const flat = useMemo<PaletteItem[]>(
     () => [
       ...results.map((company) => ({ kind: "company", company }) as const),
       ...navMatches.map((target) => ({ kind: "nav", target }) as const),
       ...viewMatches.map((view) => ({ kind: "view", view }) as const),
       ...actionMatches.map((action) => ({ kind: "action", action }) as const),
+      askItem,
     ],
-    [results, navMatches, viewMatches, actionMatches],
+    [results, navMatches, viewMatches, actionMatches, askItem],
   );
 
   const active = flat.length === 0 ? -1 : Math.min(activeIndex, flat.length - 1);
@@ -448,20 +490,21 @@ export function CommandPalette() {
 
   // ------------------------------------------------------------ rendering
 
-  const nothingMatches = flat.length === 0 && !searching && q.length > 0;
+  // Only the always-present ask-assistant entry left (U4 honest state).
+  const nothingMatches = flat.length === 1 && !searching && q.length > 0;
 
   return (
     <>
       {open ? (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-[12vh]"
+          className="anim-fade-in fixed inset-0 z-50 flex items-start justify-center bg-scrim p-4 pt-[12vh]"
           onClick={close}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Command palette"
-            className="w-full max-w-lg"
+            className="anim-fade-up w-full max-w-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="overflow-hidden rounded-xl border border-edge2 bg-panel shadow-modal">
@@ -534,7 +577,8 @@ export function CommandPalette() {
                 {nothingMatches ? (
                   <div className="px-2.5 py-6 text-center text-sm text-ink-dim">
                     No matches for “{q}” — try a company name, a registry id, or a section like
-                    “pipeline”. Only ingested companies are searchable.
+                    “pipeline”. Only ingested companies are searchable — or hand the question to
+                    the assistant above.
                   </div>
                 ) : null}
               </div>
@@ -643,6 +687,7 @@ interface ShortcutRow {
 function shortcutRows(mod: string): ShortcutRow[] {
   return [
     { keys: [mod, "K"], label: "Command palette — navigate, find a company, run actions" },
+    { keys: [mod, "J"], label: "AI assistant — ask about your data, propose actions" },
     ...NAV_TARGETS.map((t) => ({ keys: ["g", t.gKey], label: `Go to ${t.label}` })),
     { keys: ["/"], label: "Focus the search input", scope: "Screener" },
     { keys: ["j", "k"], label: "Next / previous row", scope: "Screener" },

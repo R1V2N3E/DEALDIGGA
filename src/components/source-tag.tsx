@@ -86,7 +86,7 @@ export function SourceTag({
       </summary>
       <div
         className={cn(
-          "absolute top-full z-30 mt-1 w-72 rounded-lg border border-edge2 bg-panel2 p-3 text-left shadow-pop",
+          "anim-fade-up absolute top-full z-30 mt-1 w-72 rounded-lg border border-edge2 bg-panel2 p-3 text-left shadow-pop",
           align === "right" ? "right-0" : "left-0",
         )}
       >

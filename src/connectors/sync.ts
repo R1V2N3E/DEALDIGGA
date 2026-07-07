@@ -807,16 +807,48 @@ export async function enrichCompany(db: DB, companyId: number): Promise<{ enrich
   }
 
   // Rescore against all active theses.
-  const allTheses = db.select().from(schema.theses).where(eq(schema.theses.active, true)).all();
-  const bundle = loadBundle(
-    db,
-    db.select().from(schema.companies).where(eq(schema.companies.id, companyId)).get() as CompanyRow,
-  );
-  const freshNc = bundleToNormalized(bundle);
-  for (const t of allTheses) {
-    const result = computeDealScore(freshNc, thesisToBuyBox(t), new Date(), t.updatedAt);
-    writeScore(db, companyId, t.id, result);
-  }
+  rescoreCompany(db, companyId);
 
   return { enriched };
+}
+
+/** Per-thesis score summary after a rescore (honest DC/status reporting). */
+export interface CompanyScoreSummary {
+  thesisId: number;
+  thesisName: string;
+  status: string;
+  statusReason?: string;
+  dc: number;
+  dealScore?: number;
+  tier?: string;
+}
+
+/**
+ * Score one company against every active thesis and persist the results —
+ * pure DB + scoring, no network. Companies whose score routes to status
+ * "enrich" are thereby in the enrichment queue (the queue IS the set of
+ * enrich-status score rows drained by processEnrichmentQueue).
+ */
+export function rescoreCompany(db: DB, companyId: number): CompanyScoreSummary[] {
+  const companyRow = db
+    .select()
+    .from(schema.companies)
+    .where(eq(schema.companies.id, companyId))
+    .get();
+  if (!companyRow) throw new Error(`Company ${companyId} not found`);
+  const allTheses = db.select().from(schema.theses).where(eq(schema.theses.active, true)).all();
+  const freshNc = bundleToNormalized(loadBundle(db, companyRow));
+  return allTheses.map((t) => {
+    const result = computeDealScore(freshNc, thesisToBuyBox(t), new Date(), t.updatedAt);
+    writeScore(db, companyId, t.id, result);
+    return {
+      thesisId: t.id,
+      thesisName: t.name,
+      status: result.status,
+      statusReason: result.statusReason,
+      dc: result.dataConfidence,
+      dealScore: result.dealScore,
+      tier: result.tier,
+    };
+  });
 }

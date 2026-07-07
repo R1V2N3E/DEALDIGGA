@@ -117,6 +117,93 @@ interface ParentResponse {
   data?: { attributes?: { entity?: { legalName?: { name?: string } } } };
 }
 
+/**
+ * Criteria-based live discovery (R-11): one filtered page per country
+ * against the documented lei-records filters. GLEIF's capability is honest
+ * but narrow — country + entity category (+ optional fulltext keyword);
+ * LEI records carry NO industry or headcount facets, so the aggregator
+ * skips this source when such criteria must hold (never pretend coverage).
+ * Returns the page plus the API's honest total match count per country.
+ */
+export interface GleifDiscoveryQuery {
+  /** ISO-3166 alpha-2 legal-address countries (required — the db is global). */
+  countries: string[];
+  /** Optional fulltext keyword (name fragments). */
+  keyword?: string;
+  /** Page size per country; default 10, capped at 20. */
+  limit?: number;
+}
+
+export async function discoverGleifCompanies(
+  q: GleifDiscoveryQuery,
+): Promise<{ companies: NormalizedCompany[]; total: number; warnings: string[] }> {
+  const warnings: string[] = [];
+  const limit = Math.min(Math.max(1, q.limit ?? 10), 20);
+  const out = new Map<string, NormalizedCompany>();
+  let total = 0;
+
+  for (const country of q.countries.slice(0, 4).map((c) => c.toUpperCase())) {
+    const params: Record<string, string | number | undefined> = {
+      "filter[entity.legalAddress.country]": country,
+      "filter[entity.status]": "ACTIVE",
+      // Operating legal entities only — funds and branches are not
+      // acquisition targets.
+      "filter[entity.category]": "GENERAL",
+      "page[size]": limit,
+      "page[number]": 1,
+    };
+    if (q.keyword) params["filter[fulltext]"] = q.keyword;
+    const url = `${BASE}/lei-records?${qs(params)}`;
+    const res = await get<GleifResponse>(url);
+    if (res.status !== 200 || !res.data) {
+      warnings.push(`gleif discovery ${country}: HTTP ${res.status}`);
+      continue;
+    }
+    total += res.data.meta?.pagination?.total ?? res.data.data?.length ?? 0;
+    for (const rec of res.data.data ?? []) {
+      const c = normalize(rec, url);
+      if (c) out.set(c.registryKey, c);
+    }
+  }
+  return { companies: [...out.values()], total, warnings };
+}
+
+/**
+ * Research lookup (R-08b): one fulltext page, optionally narrowed to a
+ * country set client-side (the fulltext filter alone keeps recall high; the
+ * page is small enough to filter locally).
+ */
+export async function searchGleifByName(
+  name: string,
+  opts: { limit?: number; countries?: string[] } = {},
+): Promise<NormalizedCompany[]> {
+  const limit = Math.min(Math.max(1, opts.limit ?? 8), 50);
+  const url = `${BASE}/lei-records?${qs({
+    "filter[fulltext]": name,
+    "page[size]": Math.min(limit * 2, 50),
+    "page[number]": 1,
+  })}`;
+  const res = await get<GleifResponse>(url);
+  if (res.status !== 200 || !res.data) throw new Error(`gleif name search: HTTP ${res.status}`);
+  let out = (res.data.data ?? [])
+    .map((r) => normalize(r, url))
+    .filter((c): c is NormalizedCompany => c !== null);
+  if (opts.countries?.length) {
+    const wanted = new Set(opts.countries.map((c) => c.toUpperCase()));
+    out = out.filter((c) => wanted.has(c.country));
+  }
+  return out.slice(0, limit);
+}
+
+/** Fetch one record by LEI (the id behind "LEI:<lei>"). */
+export async function fetchGleifCompany(lei: string): Promise<NormalizedCompany | null> {
+  const url = `${BASE}/lei-records/${encodeURIComponent(lei)}`;
+  const res = await get<{ data?: GleifRecord }>(url);
+  if (res.status === 404) return null;
+  if (res.status !== 200 || !res.data?.data) throw new Error(`gleif LEI lookup: HTTP ${res.status}`);
+  return normalize(res.data.data, url);
+}
+
 export const gleifConnector: Connector = {
   id: "gleif",
   name: "GLEIF LEI Registry (global)",

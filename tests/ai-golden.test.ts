@@ -29,6 +29,7 @@ beforeAll(() => {
   // Force the fallback provider even if the shell exports provider keys.
   delete process.env.OPENAI_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.DEALDIGGA_AI_PROVIDER;
   delete process.env.DEALSCOUT_AI_PROVIDER;
   const sqlite = new Database(":memory:");
   sqlite.pragma("foreign_keys = ON");

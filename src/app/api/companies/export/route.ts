@@ -55,7 +55,7 @@ export async function POST(req: Request) {
   const exportId = `exp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const ts = new Date().toISOString();
   const actor = "local-operator";
-  const filename = `dealscout-${exportId}.csv`;
+  const filename = `dealdigga-${exportId}.csv`;
   const classes = includeScores ? "public+registry+scores(confidential)" : "public+registry";
 
   const header = [
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   ];
   const lines = [
     // §7.4.4 attribution header — leaked files are attributable.
-    `# DealScout export ${exportId} · ${ts} · ${actor} · ${companies.length} rows · classes: ${classes}`,
+    `# DealDigga export ${exportId} · ${ts} · ${actor} · ${companies.length} rows · classes: ${classes}`,
     header.join(","),
   ];
   for (const c of companies) {

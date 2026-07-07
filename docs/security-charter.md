@@ -1,4 +1,4 @@
-# DealScout Security Charter
+# DealDigga Security Charter
 
 | | |
 |---|---|
@@ -96,7 +96,7 @@ The crown jewel is not any single record — it is the *association*: "we are pu
 | Class | To external LLM |
 |---|---|
 | Public, Internal | Allowed, to the configured provider only |
-| Confidential (notes, valuations, outreach history, stored dossier content, thesis parameters) | Default **no**. Requires the explicit opt-in config (`DEALSCOUT_AI_SEND_CONFIDENTIAL` / settings toggle, default off); toggling is audit-logged |
+| Confidential (notes, valuations, outreach history, stored dossier content, thesis parameters) | Default **no**. Requires the explicit opt-in config (`DEALDIGGA_AI_SEND_CONFIDENTIAL` — legacy `DEALSCOUT_AI_SEND_CONFIDENTIAL` still read — / settings toggle, default off); toggling is audit-logged |
 | Restricted (diligence docs) | Never. Local/deterministic path only (ai-quality-charter §5.5) |
 
    Prompt builders (`src/ai/context.ts` `extractFacts`) are the single choke point and enumerate fields explicitly — an allowlist by construction. Adding a confidential-class field to a prompt builder without the opt-in gate is a rejected PR. Officer data in prompts is minimized: role plus age/birth year, never full birthdate or private addresses.
