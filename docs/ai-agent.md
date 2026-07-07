@@ -95,7 +95,7 @@ record.
 | `generate_dossier` | ACT | Propose generating + storing an acquisition dossier (grounded in stored data only) | Human confirmation |
 | `draft_owner_letter` | ACT | Propose drafting a first-contact letter (draft only — nothing is ever sent) | Human confirmation; sending always needs separate per-item approval (charter §2.6) |
 | `run_scan` | ACT | Propose a registry scan for a thesis (live fetches, drains the enrichment queue) | Human confirmation |
-| `ingest_company` | ACT | **Propose ingesting one `registry_search` candidate.** On confirm: fetches the full record live from its issuing registry, persists it with per-field provenance (`persistCompany`), computes the initial score against every active thesis (`rescoreCompany`) and thereby enqueues it for enrichment; returns the new company id + honest DC/status summary | Human confirmation; a fetch the German portal budget cannot cover fails typed ("budget exhausted — retry later"), never fabricates |
+| `ingest_company` | ACT | **Propose ingesting one `registry_search` candidate.** On confirm: fetches the full record live from its issuing registry, persists it with per-field provenance (`persistCompany`), enriches it in the same pass (`enrichCompany`: GLEIF LEI discovery + ownership, source-registry depth, website scan) and computes the initial score against every active thesis (`rescoreCompany`); returns the new company id + honest DC/status summary | Human confirmation; a fetch the German portal budget cannot cover fails typed ("budget exhausted — retry later"), never fabricates |
 | `ingest_companies` | ACT | **Propose ingesting a batch of live-search candidates (≤10) in ONE confirmation (R-11).** On confirm each record runs the same fetch→persist→score path sequentially (politeness); already-ingested candidates are skipped honestly, per-candidate failures are reported per candidate and never abort the rest | Human confirmation covers the whole batch; zero successes surface as a failed proposal |
 
 READ tools reach other domains only through their exported functions
@@ -121,12 +121,17 @@ teaches the model the chain; each step is observable in the event stream.
    candidate the user means. Multiple plausible candidates → it lists them
    and asks; it never picks silently.
 4. **Confirmation executes the real ingestion path** — fetch the full record
-   from the issuing registry, persist with per-field provenance, score
-   against every active thesis. Registry-only records have low
-   DataConfidence by design, so the score status is usually `enrich` — which
-   *is* the enrichment queue: the next scan or queue drain fetches depth
-   (officers, financials, website scan, patents) and re-scores. The result
-   card reports the company id and the honest DC/status per thesis.
+   from the issuing registry, persist with per-field provenance, then enrich
+   in the same pass (`enrichCompany`): GLEIF LEI discovery for
+   nationally-keyed records (orgnr/SIREN/CVR → LEI via the `registeredAs`
+   digit match) plus ownership relations, source-registry depth (NO
+   accounts, FR ratios), website scan and patents where available — and
+   score against every active thesis. Cross-source data such as GLEIF
+   ownership is therefore on the profile immediately, not "after the next
+   scan". Whatever depth is still missing keeps score status `enrich`, which
+   *is* the enrichment queue: the next scan or queue drain retries and
+   re-scores. The result card reports the company id, which sources enriched
+   live, and the honest DC/status per thesis.
 5. **Research on stored data** — `get_company_profile` for facts, scores and
    evidence; `run_scan` (proposal) to drain enrichment now; finally a
    `generate_dossier` proposal for the grounded research report. Dossiers on

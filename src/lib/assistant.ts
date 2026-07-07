@@ -208,6 +208,24 @@ export function openAssistant(detail: OpenAssistantDetail = {}): void {
   window.dispatchEvent(new CustomEvent(OPEN_ASSISTANT_EVENT, { detail }));
 }
 
+// ------------------------------------------------------- activity broadcast
+
+/**
+ * R-13 global research indicator: the chat containers broadcast whether a
+ * run (or a confirmed action) is in flight; the sidebar pulses while one is.
+ * Window events, like OPEN_ASSISTANT_EVENT — no prop drilling through the
+ * layout.
+ */
+export const ASSISTANT_ACTIVITY_EVENT = "dealdigga:assistant-activity";
+
+export interface AssistantActivityDetail {
+  active: boolean;
+}
+
+export function broadcastAssistantActivity(detail: AssistantActivityDetail): void {
+  window.dispatchEvent(new CustomEvent(ASSISTANT_ACTIVITY_EVENT, { detail }));
+}
+
 // ------------------------------------------------------------ seed prompts
 
 /**

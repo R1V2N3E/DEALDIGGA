@@ -27,9 +27,10 @@ import type { NormalizedCompany, Provenance } from "@/lib/types";
  * live registry or LLM (verify skill); persistence and scoring run for real.
  */
 
-const { searchRegistriesByNameMock, fetchRegistryCompanyMock } = vi.hoisted(() => ({
+const { searchRegistriesByNameMock, fetchRegistryCompanyMock, enrichCompanyMock } = vi.hoisted(() => ({
   searchRegistriesByNameMock: vi.fn<() => Promise<RegistryNameSearchResult>>(),
   fetchRegistryCompanyMock: vi.fn<() => Promise<RegistryFetchResult>>(),
+  enrichCompanyMock: vi.fn<() => Promise<{ enriched: string[] }>>(),
 }));
 
 vi.mock("@/connectors/registry-search", async (importOriginal) => {
@@ -39,6 +40,13 @@ vi.mock("@/connectors/registry-search", async (importOriginal) => {
     searchRegistriesByName: searchRegistriesByNameMock,
     fetchRegistryCompany: fetchRegistryCompanyMock,
   };
+});
+
+// Confirmed ingests enrich in the same pass (GLEIF LEI/ownership, registry
+// depth, webscan) — that step is live network, so it is mocked here.
+vi.mock("@/connectors/sync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/connectors/sync")>();
+  return { ...actual, enrichCompany: enrichCompanyMock };
 });
 
 const NOW = new Date("2026-07-07T00:00:00Z");
@@ -92,6 +100,8 @@ beforeEach(() => {
   delete process.env.DEALSCOUT_AI_SEND_CONFIDENTIAL;
   searchRegistriesByNameMock.mockReset();
   fetchRegistryCompanyMock.mockReset();
+  enrichCompanyMock.mockReset();
+  enrichCompanyMock.mockResolvedValue({ enriched: ["gleif"] });
   seed();
 });
 
@@ -269,6 +279,11 @@ describe("ingest_company (proposal → confirm → execute)", () => {
     if (!res.ok) return;
     const data = res.result.data as { companyId: number; created: boolean; scores: { status: string; dc: number }[] };
     expect(data.created).toBe(true);
+
+    // Cross-source enrichment runs in the same pass — GLEIF/link data is on
+    // the profile immediately, not "after the next scan".
+    expect(enrichCompanyMock).toHaveBeenCalledWith(db, data.companyId);
+    expect(res.result.summary).toContain("Enriched live from gleif");
 
     // Persisted with per-field provenance.
     const row = db

@@ -4,7 +4,7 @@ import { nowIso, schema } from "@/db";
 import { getBundle } from "@/db/queries";
 import { bundleToNormalized, thesisToBuyBox } from "@/db/mappers";
 import { getWatchlist, screenCompanies, setWatchlist } from "@/db/screener";
-import { rescoreCompany, runScan } from "@/connectors/sync";
+import { enrichCompany, rescoreCompany, runScan } from "@/connectors/sync";
 import { persistCompany } from "@/connectors/persist";
 import {
   fetchRegistryCompany,
@@ -1041,8 +1041,9 @@ const ingestCompanyTool: AgentActTool<IngestCompanyArgs> = {
   name: "ingest_company",
   description:
     "PROPOSE ingesting one registry_search candidate into the company database. Requires human confirmation. " +
-    "On confirm: fetches the full record live from its registry, persists it with per-field provenance, computes the initial " +
-    "score against every active thesis and enqueues the company for enrichment. Returns the new company id plus an honest DataConfidence/status summary.",
+    "On confirm: fetches the full record live from its registry, persists it with per-field provenance, enriches it in the same pass " +
+    "(GLEIF LEI/ownership, registry depth, website scan where available) and computes the initial " +
+    "score against every active thesis. Returns the new company id plus an honest DataConfidence/status summary.",
   schema: ingestCompanyArgs,
   propose(ctx, args) {
     const existing = existingByRegistryKey(ctx, args.registryKey);
@@ -1053,7 +1054,7 @@ const ingestCompanyTool: AgentActTool<IngestCompanyArgs> = {
     }
     return {
       summary: `Ingest ${args.name} [${args.registryKey}] from ${args.source} into the company database`,
-      note: "Live registry fetch on confirmation; the record is persisted with per-field provenance, scored and queued for enrichment.",
+      note: "Live registry fetch on confirmation; the record is persisted with per-field provenance, enriched from linked sources (GLEIF ownership, registry depth, website) and scored.",
     };
   },
   async execute(ctx, args) {
@@ -1071,6 +1072,15 @@ const ingestCompanyTool: AgentActTool<IngestCompanyArgs> = {
       throw new Error(`Cannot ingest ${args.name} [${args.registryKey}]: ${fetched.detail}`);
     }
     const persisted = persistCompany(ctx.db, fetched.company);
+    // Enrich in the same pass so cross-source data (GLEIF LEI/ownership, NO
+    // accounts, FR ratios, website signals) is on the profile immediately —
+    // not "after the next scan". Best-effort: the record is already persisted.
+    let enrichedSources: string[] = [];
+    try {
+      enrichedSources = (await enrichCompany(ctx.db, persisted.companyId)).enriched;
+    } catch {
+      // depth arrives with the next scan or queue drain instead
+    }
     const scores = rescoreCompany(ctx.db, persisted.companyId);
 
     const scoreBits =
@@ -1082,17 +1092,22 @@ const ingestCompanyTool: AgentActTool<IngestCompanyArgs> = {
                 `${s.status}${s.dealScore !== undefined ? ` ${s.dealScore}` : ""} (DC ${s.dc.toFixed(2)}) under "${s.thesisName}"`,
             )
             .join("; ");
+    const enrichedBit =
+      enrichedSources.length > 0
+        ? ` Enriched live from ${enrichedSources.join(", ")}.`
+        : " No additional cross-source data found right now.";
     const queued = scores.some((s) => s.status === "enrich")
-      ? " Queued for enrichment — officers/financials/website depth arrives with the next scan or queue drain."
+      ? " Remaining officers/financials depth arrives with the next scan or queue drain."
       : "";
     return {
       summary:
         `Ingested ${fetched.company.name.value} [${fetched.company.registryKey}] as company ${persisted.companyId}` +
-        `${persisted.mergedInto ? ` (merged into existing record ${persisted.mergedInto})` : ""} — ${scoreBits}.${queued}`,
+        `${persisted.mergedInto ? ` (merged into existing record ${persisted.mergedInto})` : ""} — ${scoreBits}.${enrichedBit}${queued}`,
       data: {
         companyId: persisted.companyId,
         created: persisted.created,
         mergedInto: persisted.mergedInto,
+        enrichedSources,
         scores,
       },
     };
@@ -1131,7 +1146,7 @@ const ingestCompaniesTool: AgentActTool<IngestBatchArgs> = {
   description:
     "PROPOSE ingesting SEVERAL live-search candidates (from discover_companies or registry_search) in one batch. " +
     "One human confirmation covers the whole batch; on confirm each record is fetched live from its registry, " +
-    "persisted with per-field provenance, scored against every active thesis and queued for enrichment. " +
+    "persisted with per-field provenance, enriched in the same pass (GLEIF LEI/ownership, registry depth) and scored against every active thesis. " +
     "Already-ingested candidates are skipped honestly; per-candidate fetch failures never invent data. " +
     "For a single company prefer ingest_company.",
   schema: ingestBatchArgs,
@@ -1155,7 +1170,7 @@ const ingestCompaniesTool: AgentActTool<IngestBatchArgs> = {
         shown.join(", ") +
         (more > 0 ? ` +${more} more` : ""),
       note:
-        `Live registry fetches on confirmation; each record is persisted with per-field provenance, scored and queued for enrichment.` +
+        `Live registry fetches on confirmation; each record is persisted with per-field provenance, enriched from linked sources and scored.` +
         (skipped > 0 ? ` ${skipped} already-ingested candidate${skipped === 1 ? "" : "s"} will be skipped.` : ""),
     };
   },
@@ -1184,6 +1199,13 @@ const ingestCompaniesTool: AgentActTool<IngestBatchArgs> = {
           continue;
         }
         const persisted = persistCompany(ctx.db, fetched.company);
+        // Same-pass enrichment as ingest_company: cross-source data (GLEIF
+        // LEI/ownership, registry depth) lands now, not with the next scan.
+        try {
+          await enrichCompany(ctx.db, persisted.companyId);
+        } catch {
+          // best-effort — the record is persisted; depth arrives via the queue
+        }
         rescoreCompany(ctx.db, persisted.companyId);
         outcomes.push({
           registryKey: c.registryKey,
@@ -1216,7 +1238,7 @@ const ingestCompaniesTool: AgentActTool<IngestBatchArgs> = {
         `Ingested ${created.length} of ${unique.length} compan${unique.length === 1 ? "y" : "ies"}` +
         (already.length > 0 ? `, ${already.length} already present` : "") +
         (failed.length > 0 ? `, ${failed.length} failed (${failed.map((o) => `${o.name} — ${o.error}`).join("; ")})` : "") +
-        ". Each new record is scored and queued for enrichment.",
+        ". Each new record is enriched from linked sources and scored.",
       data: { outcomes },
     };
   },

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | User guide — describes the assistant shipped with R-09, promoted to the chat-first main page in R-10 |
+| Status | User guide — describes the assistant shipped with R-09, promoted to the chat-first main page in R-10, activity + simplification model from R-13 |
 | Date | 2026-07-07 |
 | Companions | `docs/ai-quality-charter.md` (grounding rules), `docs/ux-design-charter.md` (confirmation matrix §1.2) |
 
@@ -20,13 +20,13 @@ you approve or reject.
 ## The chat-first home page (R-10)
 
 The main page `/` **is** the conversation. It greets you ("What should we dig
-up today?") with an honest status line built from real platform state, a large
-prompt input, suggestion chips seeded from what actually exists right now
-(unread alerts to triage, ranked targets to review, the enrichment queue,
-research prompts), and your recent conversations (persisted agent runs —
-opening one replays it). On the very first run, the greeting doubles as the
-first-run surface: the create-buy-box-and-scan card sits directly beneath the
-composer.
+up today?") with an honest status line built from real platform state, ONE
+large prompt input, at most **three** suggestion chips seeded from what
+actually exists right now (unread alerts to triage, ranked targets to review,
+research prompts), and a compact list of your recent conversations (persisted
+agent runs — opening one replays it in full). On the very first run, the
+greeting doubles as the first-run surface: the create-buy-box-and-scan card
+sits directly beneath the composer.
 
 Once a run starts the page becomes the conversation. Agent work renders as
 designed results, not raw text dumps:
@@ -79,10 +79,41 @@ settings — stays fully usable without touching the assistant.
   candidates become one batch ingest confirmation — nothing is ingested
   without you.
 
-While the assistant works you see each step it takes as a collapsible card:
-which tool it ran, with what inputs, what came back, and the records that back
-the answer. Evidence chips link to company profiles and original registry
-sources. You can stop a run at any time with the **Stop** button.
+## Watching the assistant work (R-13)
+
+You can never miss an active run:
+
+- **The activity strip.** While a run streams (or a confirmed action
+  executes), one status strip sits pinned directly above the composer — in
+  the full-page chat and the side panel alike. It shows a pulsing presence
+  dot (a static, clearly colored dot under reduced motion), a plain-language
+  phase line derived from the current step ("Searching your company
+  database…", "Reading the company profile…", "Searching the Norwegian
+  business registry live…", "Writing the dossier…"), and the elapsed time.
+  While an external registry is being fetched, the strip carries the **LIVE**
+  badge and accent treatment from the source-marking system — "we are
+  fetching from outside" is obvious at a glance.
+- **The global indicator.** The sidebar's **Assistant…** entry turns into a
+  pulsing **Researching…** indicator on every route while a run is active
+  (tooltip: "Assistant is researching…"), and clears when the run finishes.
+  Clicking it opens the assistant as usual.
+
+The conversation itself stays radically simple:
+
+- Each step renders as **one plain-language line** with a status glyph —
+  ✓ done, a pulsing dot while running, ✗ on error. No cards, no tool ids, no
+  raw arguments, no JSON. Consecutive lookups collapse into one line
+  ("Checked your database and searched 3 live registries — 14 candidates").
+- **Answers lead.** The agent's text and its designed results — company
+  cards, live registry candidates, proposals, typeset documents — come
+  first. The evidence chips behind an answer collapse into a compact
+  **Sources (n)** affordance that expands on demand.
+- **Everything else is one click away.** A single **Show work** expander per
+  turn (collapsed by default) holds the full detail: every step with its
+  tool, inputs, result summary, redaction notices and per-step evidence.
+  Nothing was deleted — it just stopped shouting.
+
+You can stop a run at any time with the **Stop** button.
 
 ## Source marking: LIVE vs in your database (R-11)
 
@@ -94,7 +125,8 @@ Everything the assistant fetched live from an external registry is
   searched. The header lists every source with its honest outcome: searched
   sources with `returned of total` counts, skipped sources struck through with
   the reason (no criteria search on this source, German portal budget, block
-  page, error). The step row itself also carries the LIVE badge.
+  page, error). The step line and the activity strip also carry the LIVE
+  badge while the search runs (R-13).
 - Each live candidate card shows name, registry key, country, city/industry/
   size hint and a link to the original registry record. Candidates already in
   your database carry an **"In your database"** chip linking to the stored

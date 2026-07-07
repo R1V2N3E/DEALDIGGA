@@ -195,6 +195,36 @@ export async function searchGleifByName(
   return out.slice(0, limit);
 }
 
+/**
+ * Discover a company's LEI from its national registry id (brreg orgnr,
+ * SIREN, CVR, …). GLEIF's registeredAs filter needs the exact stored
+ * format (e.g. "923 609 016" for NO), so we query fulltext + country and
+ * verify the hit by comparing digit-normalized registeredAs against the id.
+ * Only ids that are digits-only and nationally unique qualify — German
+ * "HRB 12345" designations are ambiguous across courts and stay out.
+ */
+export async function findGleifByRegistryId(
+  country: string,
+  registryId: string | undefined,
+): Promise<NormalizedCompany | null> {
+  const id = registryId?.replace(/\s+/g, "") ?? "";
+  if (!/^\d{6,}$/.test(id) || !country) return null;
+  const url = `${BASE}/lei-records?${qs({
+    "filter[fulltext]": id,
+    "filter[entity.legalAddress.country]": country.toUpperCase(),
+    "page[size]": 5,
+  })}`;
+  const res = await get<GleifResponse>(url);
+  if (res.status !== 200 || !res.data) return null;
+  const hits = (res.data.data ?? []).filter(
+    (r) => (r.attributes?.entity?.registeredAs ?? "").replace(/\D/g, "") === id,
+  );
+  // Lapsed LEIs coexist with re-issued ones; prefer the ACTIVE entity.
+  const best =
+    hits.find((r) => r.attributes?.entity?.status === "ACTIVE") ?? hits[0];
+  return best ? normalize(best, url) : null;
+}
+
 /** Fetch one record by LEI (the id behind "LEI:<lei>"). */
 export async function fetchGleifCompany(lei: string): Promise<NormalizedCompany | null> {
   const url = `${BASE}/lei-records/${encodeURIComponent(lei)}`;
@@ -266,13 +296,23 @@ export const gleifConnector: Connector = {
   },
 
   async enrich(company: NormalizedCompany): Promise<Partial<NormalizedCompany>> {
-    const lei = company.lei?.value;
+    let lei = company.lei?.value;
+    // Records ingested from a national register carry no LEI — discover it
+    // from the registry id so GLEIF ownership data attaches to them too.
+    const patch: Partial<NormalizedCompany> = {};
+    if (!lei) {
+      const found = await findGleifByRegistryId(company.country, company.registryId?.value);
+      if (!found) return {};
+      lei = found.lei?.value;
+      patch.lei = found.lei;
+    }
     if (!lei) return {};
     const excUrl = `${BASE}/lei-records/${lei}/direct-parent-reporting-exception`;
     const exc = await get<ExceptionResponse>(excUrl);
     if (exc.status === 200 && exc.data?.data?.attributes?.reason) {
       const reason = exc.data.data.attributes.reason;
       return {
+        ...patch,
         ownership: {
           value: {
             inGroup: false,
@@ -286,6 +326,7 @@ export const gleifConnector: Connector = {
     const parent = await get<ParentResponse>(parentUrl);
     if (parent.status === 200 && parent.data?.data?.attributes?.entity?.legalName?.name) {
       return {
+        ...patch,
         ownership: {
           value: {
             inGroup: true,
@@ -296,6 +337,7 @@ export const gleifConnector: Connector = {
         },
       };
     }
-    return {};
+    // A discovered LEI is real data even without relationship records.
+    return patch;
   },
 };

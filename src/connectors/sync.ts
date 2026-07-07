@@ -755,10 +755,15 @@ export async function enrichCompany(db: DB, companyId: number): Promise<{ enrich
     if (!connector.enrich) continue;
     const prefix = KEY_PREFIX_BY_CONNECTOR[connector.id];
     // GLEIF enriches by LEI, not key prefix: a company whose key was upgraded
-    // to its issuing register (e.g. LEI:… -> DE:…) keeps its ownership path.
+    // to its issuing register (e.g. LEI:… -> DE:…) keeps its ownership path,
+    // and national-register records with a digits-only registry id get an
+    // LEI-discovery attempt (the connector's enrich resolves orgnr/SIREN/CVR
+    // to an LEI before fetching ownership; non-matches return empty).
     const applies =
       connector.id === "gleif"
-        ? Boolean(nc.lei) || companyRow.registryKey.startsWith("LEI:")
+        ? Boolean(nc.lei) ||
+          companyRow.registryKey.startsWith("LEI:") ||
+          /^\d{6,}$/.test(nc.registryId?.value.replace(/\s+/g, "") ?? "")
         : Boolean(prefix) && companyRow.registryKey.startsWith(prefix);
     if (!applies) continue;
     try {

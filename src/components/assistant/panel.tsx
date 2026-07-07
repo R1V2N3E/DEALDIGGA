@@ -7,7 +7,7 @@ import { OPEN_ASSISTANT_EVENT, assistantPrompts, type OpenAssistantDetail } from
 import { Button, cn } from "../ui";
 import { useModKey } from "../command-palette";
 import { useAssistantChat } from "./use-assistant-chat";
-import { HistoryList, TurnView } from "./chat";
+import { ActivityStrip, HistoryList, TurnView } from "./chat";
 
 /**
  * The assistant SIDE PANEL (R-09, slimmed in R-10): a persistent, non-modal
@@ -208,6 +208,8 @@ export function AssistantPanel() {
         {/* Composer */}
         {view === "chat" ? (
           <div className="border-t border-edge p-2.5">
+            {/* THE run-activity state (R-13), pinned above the composer. */}
+            <ActivityStrip turn={chat.activeTurn} executing={chat.executing} />
             <div className="flex items-end gap-1.5">
               <textarea
                 ref={inputRef}

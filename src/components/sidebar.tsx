@@ -16,7 +16,11 @@ import {
 } from "lucide-react";
 import { cn } from "./ui";
 import { OPEN_PALETTE_EVENT, useModKey } from "./command-palette";
-import { openAssistant } from "@/lib/assistant";
+import {
+  ASSISTANT_ACTIVITY_EVENT,
+  openAssistant,
+  type AssistantActivityDetail,
+} from "@/lib/assistant";
 
 const NAV = [
   { href: "/", label: "Home", icon: Sparkles },
@@ -32,7 +36,18 @@ export function Sidebar() {
   const pathname = usePathname();
   const [unread, setUnread] = useState(0);
   const [ai, setAi] = useState<{ live: boolean; label: string } | null>(null);
+  const [researching, setResearching] = useState(false);
   const mod = useModKey();
+
+  // R-13 global research indicator: the assistant entry pulses from ANY
+  // route while a run is active (the chat containers broadcast activity).
+  useEffect(() => {
+    function onActivity(e: Event) {
+      setResearching(Boolean((e as CustomEvent<AssistantActivityDetail>).detail?.active));
+    }
+    window.addEventListener(ASSISTANT_ACTIVITY_EVENT, onActivity);
+    return () => window.removeEventListener(ASSISTANT_ACTIVITY_EVENT, onActivity);
+  }, []);
 
   useEffect(() => {
     fetch("/api/alerts")
@@ -82,14 +97,25 @@ export function Sidebar() {
             {mod}K
           </kbd>
         </button>
-        {/* Assistant affordance (R-09); Cmd/Ctrl+J stays primary. */}
+        {/* Assistant affordance (R-09); Cmd/Ctrl+J stays primary. While a
+            run is active it becomes the global research indicator (R-13). */}
         <button
           type="button"
           onClick={() => openAssistant()}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-edge2 bg-panel2/50 px-3 py-1.5 text-[13px] text-ink-faint transition-colors hover:border-edge2 hover:text-ink-dim"
+          title={researching ? "Assistant is researching… — click to open" : undefined}
+          className={cn(
+            "flex w-full cursor-pointer items-center gap-2 rounded-lg border bg-panel2/50 px-3 py-1.5 text-[13px] transition-colors",
+            researching
+              ? "border-accent/50 text-accent"
+              : "border-edge2 text-ink-faint hover:border-edge2 hover:text-ink-dim",
+          )}
         >
-          <Sparkles size={13} aria-hidden />
-          Assistant…
+          {researching ? (
+            <span className="pulse-dot size-2 shrink-0 rounded-full bg-accent" aria-hidden />
+          ) : (
+            <Sparkles size={13} aria-hidden />
+          )}
+          {researching ? "Researching…" : "Assistant…"}
           <kbd className="ml-auto rounded border border-edge2 bg-panel px-1 py-px font-mono text-[10px] text-ink-faint">
             {mod}J
           </kbd>

@@ -42,7 +42,11 @@ export default function RootLayout({
             Next.js preventing-flash-before-hydration pattern). */}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
       </head>
-      <body className="min-h-full">
+      {/* suppressHydrationWarning: browser extensions (password managers,
+          ad blockers) inject attributes like bis_register into <body> before
+          React hydrates. Attribute-only and element-scoped — real hydration
+          bugs in children still surface. */}
+      <body className="min-h-full" suppressHydrationWarning>
         <Sidebar />
         <main className="ml-56 min-h-screen px-6 py-6 lg:px-8">{children}</main>
         {/* Global keyboard map + Cmd/Ctrl+K palette (ux charter §1.1). */}

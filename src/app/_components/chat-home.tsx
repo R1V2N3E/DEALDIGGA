@@ -11,18 +11,18 @@ import { timeAgo } from "@/lib/format";
 import { cn } from "@/components/ui";
 import { useModKey } from "@/components/command-palette";
 import { useAssistantChat } from "@/components/assistant/use-assistant-chat";
-import { ThinkingDots, TurnView } from "@/components/assistant/chat";
+import { ActivityStrip, TurnView } from "@/components/assistant/chat";
 import { FirstRunSetup } from "@/components/first-run";
 
 /**
- * DEALDIGGA chat-first home (R-10): the main page IS the AI conversation
- * surface. Empty state = centered greeting over the brand hero, a large
- * composer, suggestion chips seeded from real platform state, and recent
- * conversations. Once a run starts the page becomes the conversation, with
- * agent work rendered as designed results (shared renderers in
- * src/components/assistant/chat.tsx). This surface owns Cmd/Ctrl+J and the
- * OPEN_ASSISTANT_EVENT while on `/` — the side panel covers every other
- * route with the same machinery.
+ * DEALDIGGA chat-first home (R-10, simplified in R-13): the main page IS the
+ * AI conversation surface. Empty state = the greeting, ONE composer, at most
+ * three suggestion chips, and a compact recent-conversations list. Once a
+ * run starts the page becomes the conversation; while it streams, the
+ * activity strip pinned above the composer is THE run-status surface
+ * (shared renderers in src/components/assistant/chat.tsx). This surface
+ * owns Cmd/Ctrl+J and the OPEN_ASSISTANT_EVENT while on `/` — the side
+ * panel covers every other route with the same machinery.
  */
 
 export interface ChatHomeProps {
@@ -227,32 +227,32 @@ export function ChatHome({ suggestions, statusNote, firstRun }: ChatHomeProps) {
             </div>
           ) : null}
 
-          {/* Recent conversations (persisted agent runs) */}
+          {/* Recent conversations — compact one-liners (R-13); opening one
+              replays the full run with all its detail. */}
           {!firstRun?.show && boot && boot.runs.length > 0 ? (
             <div className="mt-10">
-              <div className="mb-2 px-1 text-[11px] font-medium uppercase tracking-wider text-ink-faint">
+              <div className="mb-1 px-2 text-[11px] font-medium uppercase tracking-wider text-ink-faint">
                 Recent conversations
               </div>
               {chat.historyError ? (
-                <div className="px-1 py-1 text-xs text-flag-gate">{chat.historyError}</div>
+                <div className="px-2 py-1 text-xs text-flag-gate">{chat.historyError}</div>
               ) : null}
-              <ul className="anim-stagger flex flex-col gap-1">
-                {boot.runs.slice(0, 6).map((run) => (
+              <ul className="flex flex-col">
+                {boot.runs.slice(0, 5).map((run) => (
                   <li key={run.id}>
                     <button
-                      className="card-lift w-full cursor-pointer rounded-lg border border-edge bg-panel px-3 py-2 text-left hover:border-edge2"
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-panel2"
                       onClick={() => chat.loadRun(run.id)}
                     >
-                      <div className="truncate text-sm text-ink">
+                      <span className="min-w-0 flex-1 truncate text-sm text-ink-dim">
                         {stripAssistantBlocks(run.question) || "(empty question)"}
-                      </div>
-                      <div className="tnum mt-0.5 flex items-center gap-2 text-[10px] text-ink-faint">
-                        <span>{timeAgo(run.startedAt)}</span>
-                        <span>{run.live ? (run.model ?? run.provider) : "deterministic"}</span>
-                        <span className={cn(run.status === "error" && "text-flag-gate")}>
-                          {run.status === "running" ? "interrupted" : run.status}
-                        </span>
-                      </div>
+                      </span>
+                      {run.status === "error" ? (
+                        <span className="shrink-0 text-[10px] text-flag-gate">failed</span>
+                      ) : null}
+                      <span className="tnum shrink-0 text-[10px] text-ink-faint">
+                        {timeAgo(run.startedAt)}
+                      </span>
                     </button>
                   </li>
                 ))}
@@ -274,11 +274,6 @@ export function ChatHome({ suggestions, statusNote, firstRun }: ChatHomeProps) {
         <span className="text-sm font-semibold tracking-tight">
           {replay ? `Conversation #${replay.runId}` : "New conversation"}
         </span>
-        {chat.streaming ? (
-          <span className="text-[11px] text-ink-faint">
-            <ThinkingDots label="Digging" />
-          </span>
-        ) : null}
         <button
           className="ml-auto flex cursor-pointer items-center gap-1 rounded-md border border-edge2 px-2 py-1 text-xs text-ink-dim transition-colors hover:bg-panel2 hover:text-ink"
           onClick={() => {
@@ -326,7 +321,11 @@ export function ChatHome({ suggestions, statusNote, firstRun }: ChatHomeProps) {
         <div ref={endRef} />
       </div>
 
-      <div className="sticky bottom-0 -mx-2 bg-app px-2 pb-4 pt-2">{composer}</div>
+      <div className="sticky bottom-0 -mx-2 bg-app px-2 pb-4 pt-2">
+        {/* THE run-activity state (R-13), pinned above the composer. */}
+        <ActivityStrip turn={chat.activeTurn} executing={chat.executing} />
+        {composer}
+      </div>
       {chat.confirmDialog}
     </div>
   );

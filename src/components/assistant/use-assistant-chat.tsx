@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import type { AgentEvent, AgentRunRecord, ProposedAction } from "@/ai/agent";
 import {
+  broadcastAssistantActivity,
   composeAssistantQuestion,
   isScreenTool,
   parseNdjsonChunk,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/assistant";
 import {
   applyEvent,
+  executingPhrase,
   newTurn,
   toolLabel,
   turnFromRunRecord,
@@ -56,6 +58,10 @@ export interface AssistantChat {
   refreshBoot: () => void;
   turns: Turn[];
   streaming: boolean;
+  /** The turn currently streaming, if any — feeds the activity strip (R-13). */
+  activeTurn: Turn | null;
+  /** Phase text while a confirmed action executes ("Writing the dossier…"). */
+  executing: string | null;
   replay: Turn | null;
   setReplay: (t: Turn | null) => void;
   send: (message: string, mode?: "chat" | "screen") => Promise<void>;
@@ -80,11 +86,23 @@ export function useAssistantChat(): AssistantChat {
   const [boot, setBoot] = useState<AssistantBoot | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [executing, setExecuting] = useState<string | null>(null);
   const [replay, setReplay] = useState<Turn | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const turnSeq = useRef(0);
+
+  // R-13 global research indicator: tell the rest of the app (sidebar pulse)
+  // whenever a run streams or a confirmed action executes. Cleared on
+  // finish/abort — and on unmount, so no stale pulse survives navigation.
+  useEffect(() => {
+    const active = streaming || executing !== null;
+    broadcastAssistantActivity({ active });
+    return () => {
+      if (active) broadcastAssistantActivity({ active: false });
+    };
+  }, [streaming, executing]);
 
   const refreshBoot = useCallback(() => {
     fetch("/api/assistant")
@@ -237,6 +255,8 @@ export function useAssistantChat(): AssistantChat {
         if (!res.confirmed) return;
         reason = res.reason;
       }
+      // Activity strip while the confirmed action runs ("Writing the dossier…").
+      if (decision === "confirm") setExecuting(executingPhrase(proposal.tool));
       try {
         const res = await fetch("/api/assistant/actions", {
           method: "POST",
@@ -270,6 +290,8 @@ export function useAssistantChat(): AssistantChat {
           status: "failed",
           error: err instanceof Error ? err.message : "Request failed",
         });
+      } finally {
+        setExecuting(null);
       }
     },
     [confirm, router, setProposalState],
@@ -293,11 +315,22 @@ export function useAssistantChat(): AssistantChat {
       );
   }, []);
 
+  // Newest streaming turn — what the activity strip narrates.
+  let activeTurn: Turn | null = null;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (turns[i].status === "streaming") {
+      activeTurn = turns[i];
+      break;
+    }
+  }
+
   return {
     boot,
     refreshBoot,
     turns,
     streaming,
+    activeTurn,
+    executing,
     replay,
     setReplay,
     send,

@@ -101,14 +101,23 @@ export function applyEvent(turn: Turn, ev: AgentEvent): Turn {
     }
     case "proposal":
       return { ...turn, proposals: [...turn.proposals, ev.proposal] };
-    case "final":
+    case "final": {
+      // The runtime streams the model's closing message as a text event AND
+      // repeats it as the final answer — drop the duplicate so the answer
+      // renders once. Budget-stop answers embed the last text plus a note,
+      // hence startsWith rather than strict equality.
+      const last = turn.texts[turn.texts.length - 1];
+      const texts =
+        last !== undefined && ev.answer.startsWith(last) ? turn.texts.slice(0, -1) : turn.texts;
       return {
         ...turn,
         runId: ev.runId,
+        texts,
         final: { answer: ev.answer, evidence: ev.evidence },
         proposals: ev.proposals,
         status: "done",
       };
+    }
     case "error":
       return { ...turn, runId: ev.runId, error: ev.message, status: "error" };
     default:
@@ -188,6 +197,258 @@ export function toolDescription(
   tools?: { name: string; description: string }[],
 ): string | undefined {
   return tools?.find((t) => t.name === tool)?.description;
+}
+
+// ------------------------------------------------------------- phase lines
+
+/**
+ * R-13: THE single mapping from tool ids to plain-language activity phrases.
+ * Everything user-facing that says what the assistant is doing right now —
+ * the activity strip, the per-step lines, the grouped read lines — derives
+ * from here. Unknown/future tools fall back to their catalog label.
+ */
+
+/** Human registry names, keyed by the ISO country the connector covers. */
+const REGISTRY_NAMES: Record<string, string> = {
+  NO: "the Norwegian business registry",
+  FR: "the French business registry",
+  DK: "the Danish business registry",
+  DE: "the German Handelsregister",
+};
+
+/** Plain-language name for what a live tool call is searching. */
+export function liveSourcesPhrase(args: Record<string, unknown>): string {
+  const countries = Array.isArray(args.countries)
+    ? args.countries
+        .filter((c): c is string => typeof c === "string")
+        .map((c) => c.toUpperCase())
+    : [];
+  const named = countries.map((c) => REGISTRY_NAMES[c]).filter((n): n is string => Boolean(n));
+  if (named.length === 1) return named[0];
+  if (named.length === 2 && named.length === countries.length) return `${named[0]} and ${named[1]}`;
+  return "the public business registries";
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+/** First "N match(es)" count in a tool result summary, if any. */
+function matchCount(summary: string | undefined): number | null {
+  const m = /(\d[\d,]*)\s+match/.exec(summary ?? "");
+  return m ? Number(m[1].replace(/,/g, "")) : null;
+}
+
+const count = (n: number, singular: string, plural = `${singular}s`) =>
+  `${n} ${n === 1 ? singular : plural}`;
+
+/**
+ * One plain-language line for a step: present progressive while it runs,
+ * past tense once done. The strip and the default step rendering both use
+ * this — tool ids, args and JSON never reach the user directly.
+ */
+export function phaseLine(
+  step: Pick<StepState, "tool" | "args" | "done" | "summary" | "display" | "error">,
+): string {
+  const { tool, args, done } = step;
+  switch (tool) {
+    case "screen_companies":
+    case "search_companies": {
+      if (!done) return "Searching your company database…";
+      const n = matchCount(step.summary);
+      return `Checked your database${n !== null ? ` — ${count(n, "match", "matches")}` : ""}`;
+    }
+    case "get_company_profile":
+      return done ? "Read the company profile" : "Reading the company profile…";
+    case "list_alerts":
+      return done ? "Checked your watchtower alerts" : "Checking your watchtower alerts…";
+    case "list_theses":
+      return done ? "Read your buy-boxes" : "Reading your buy-boxes…";
+    case "list_pipeline":
+      return done ? "Checked your pipeline" : "Checking your pipeline…";
+    case "registry_search": {
+      const name = str(args.name);
+      const sources = liveSourcesPhrase(args);
+      if (!done) return `Searching ${sources}${name ? ` for "${name}"` : ""}…`;
+      const c = step.display?.kind === "registry_candidates" ? step.display.candidates.length : null;
+      return `Searched ${sources}${c !== null ? ` — ${count(c, "candidate")}` : ""}`;
+    }
+    case "discover_companies": {
+      const sources = liveSourcesPhrase(args);
+      if (!done) return `Searching ${sources} live…`;
+      const c = step.display?.kind === "registry_candidates" ? step.display.candidates.length : null;
+      return `Searched ${sources}${c !== null ? ` — ${count(c, "candidate")}` : ""}`;
+    }
+    // ACT tools appear as finished steps when the agent proposes an action;
+    // the proposal card is the prominent surface, the line stays honest.
+    case "add_to_pipeline":
+      return "Proposed a pipeline addition";
+    case "move_pipeline_stage":
+      return "Proposed a stage move";
+    case "set_watch":
+      return "Proposed a watchlist change";
+    case "generate_dossier":
+      return "Proposed writing a dossier";
+    case "draft_owner_letter":
+      return "Proposed drafting an owner letter";
+    case "run_scan":
+      return "Proposed a registry scan";
+    case "ingest_company":
+    case "ingest_companies":
+      return "Proposed ingesting into your database";
+    default:
+      // Unknown/future tools: fall back to their (humanized) catalog label.
+      return done ? toolLabel(tool) : `${toolLabel(tool)}…`;
+  }
+}
+
+/**
+ * Phase text while a CONFIRMED action executes (POST /api/assistant/actions
+ * is in flight) — "Writing the dossier…", "Scoring against your buy-box…".
+ */
+export function executingPhrase(tool: string): string {
+  switch (tool) {
+    case "generate_dossier":
+      return "Writing the dossier…";
+    case "draft_owner_letter":
+      return "Drafting the owner letter…";
+    case "ingest_company":
+    case "ingest_companies":
+      return "Ingesting and scoring against your buy-box…";
+    case "run_scan":
+      return "Starting the registry scan…";
+    case "add_to_pipeline":
+      return "Adding to your pipeline…";
+    case "move_pipeline_stage":
+      return "Moving the deal…";
+    case "set_watch":
+      return "Updating the watchlist…";
+    default:
+      return `${toolLabel(tool)}…`;
+  }
+}
+
+/** What the activity strip shows for a streaming turn, derived per event. */
+export interface ActivityPhase {
+  text: string;
+  /** true while an external registry fetch runs (LIVE treatment, R-11). */
+  live: boolean;
+}
+
+export function currentPhase(turn: Pick<Turn, "steps">): ActivityPhase {
+  for (let i = turn.steps.length - 1; i >= 0; i--) {
+    const s = turn.steps[i];
+    if (!s.done) return { text: phaseLine(s), live: isLiveSourceTool(s.tool) };
+  }
+  return { text: turn.steps.length === 0 ? "Thinking…" : "Writing the answer…", live: false };
+}
+
+/** Elapsed-time label for the activity strip ("7s", "1m 05s"). */
+export function formatElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+// ------------------------------------------------------------ step grouping
+
+/**
+ * ACT tools whose steps duplicate their (prominent) proposal card — they are
+ * left out of the default step lines and only appear under "Show work".
+ * Unknown future ACT tools simply render as lines, which is safe.
+ */
+const PROPOSAL_STEP_TOOLS = new Set([
+  "add_to_pipeline",
+  "move_pipeline_stage",
+  "set_watch",
+  "generate_dossier",
+  "draft_owner_letter",
+  "run_scan",
+  "ingest_company",
+  "ingest_companies",
+]);
+
+export function isProposalStep(step: Pick<StepState, "tool">): boolean {
+  return PROPOSAL_STEP_TOOLS.has(step.tool);
+}
+
+export interface StepGroup {
+  steps: StepState[];
+  done: boolean;
+  error: boolean;
+  /** true when the group contains an external registry fetch (R-11). */
+  live: boolean;
+}
+
+/**
+ * R-13 default rendering: consecutive DONE, error-free steps merge into one
+ * group ("Checked your database and searched 3 live registries — 14
+ * candidates"); a running or errored step always stands alone so its status
+ * glyph is unambiguous. Proposal-duplicate steps are excluded (see above).
+ */
+export function groupSteps(steps: StepState[]): StepGroup[] {
+  const groups: StepGroup[] = [];
+  for (const step of steps) {
+    if (isProposalStep(step)) continue;
+    const mergeable = step.done && !step.error;
+    const last = groups[groups.length - 1];
+    if (mergeable && last && last.done && !last.error) {
+      last.steps.push(step);
+      last.live = last.live || isLiveSourceTool(step.tool);
+    } else {
+      groups.push({
+        steps: [step],
+        done: step.done,
+        error: Boolean(step.error),
+        live: isLiveSourceTool(step.tool),
+      });
+    }
+  }
+  return groups;
+}
+
+/** The one plain-language line for a step group. */
+export function groupLabel(group: StepGroup): string {
+  if (group.steps.length === 1) {
+    const s = group.steps[0];
+    return s.error ? `${phaseLine(s)} — failed` : phaseLine(s);
+  }
+  const liveSteps = group.steps.filter((s) => isLiveSourceTool(s.tool));
+  const localSteps = group.steps.filter((s) => !isLiveSourceTool(s.tool));
+
+  const registries = new Set<string>();
+  let candidates = 0;
+  for (const s of liveSteps) {
+    const d = liveDisplayOfStep(s);
+    if (d) {
+      for (const src of d.sources) if (src.ok) registries.add(src.source);
+      candidates += d.candidates.length;
+    } else {
+      registries.add(`live-step-${s.step}`);
+    }
+  }
+  let matches = 0;
+  let sawMatches = false;
+  for (const s of localSteps) {
+    const n = matchCount(s.summary);
+    if (n !== null) {
+      matches += n;
+      sawMatches = true;
+    }
+  }
+
+  const heads: string[] = [];
+  if (localSteps.length > 0) heads.push("Checked your database");
+  if (liveSteps.length > 0) {
+    const n = Math.max(registries.size, 1);
+    heads.push(
+      `${heads.length > 0 ? "searched" : "Searched"} ${count(n, "live registry", "live registries")}`,
+    );
+  }
+  const counts: string[] = [];
+  if (sawMatches) counts.push(count(matches, "match", "matches"));
+  if (liveSteps.length > 0) counts.push(count(candidates, "candidate"));
+  return heads.join(" and ") + (counts.length > 0 ? ` — ${counts.join(", ")}` : "");
 }
 
 // ------------------------------------------------------- designed results
@@ -330,5 +591,6 @@ export function homeSuggestions(stats: HomeStats): HomeSuggestion[] {
       send: false,
     });
   }
-  return out.slice(0, 4);
+  // R-13: at most three chips — the greeting stays radically simple.
+  return out.slice(0, 3);
 }

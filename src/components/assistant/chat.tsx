@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import {
-  ChevronDown,
+  Check,
+  ChevronRight,
   Database,
   ExternalLink,
   FileText,
@@ -22,12 +23,17 @@ import type {
 } from "@/ai/agent";
 import {
   companyIdsFromEvidence,
+  currentPhase,
+  formatElapsed,
+  groupLabel,
+  groupSteps,
   isLiveSourceTool,
   liveDisplayOfStep,
   proposalDocumentId,
   toolDescription,
   toolLabel,
   type RunListItem,
+  type StepGroup,
   type StepState,
   type Turn,
 } from "@/lib/assistant-turns";
@@ -39,17 +45,22 @@ import {
 } from "@/lib/assistant";
 import type { CompanySearchItem } from "@/lib/palette";
 import { countryFlag, formatDateTime, timeAgo } from "@/lib/format";
-import { Button, Spinner, cn } from "../ui";
+import { Button, cn } from "../ui";
 import { ScoreBadge } from "../score";
 import type { Tier } from "@/lib/types";
 
 /**
- * Shared conversation rendering (R-10 chat-first). One set of components for
- * BOTH assistant containers — the full-page surface on `/` and the Cmd/Ctrl+J
- * side panel: designed results instead of raw dumps (rich company cards,
- * typeset documents, evidence chips), streaming shimmer on running steps,
- * in-chat R-02 confirmation cards. Pure rendering — state lives in
- * use-assistant-chat.tsx, the turn model in src/lib/assistant-turns.ts.
+ * Shared conversation rendering (R-10 chat-first, simplified in R-13). One
+ * set of components for BOTH assistant containers — the full-page surface on
+ * `/` and the Cmd/Ctrl+J side panel. R-13 model: while a run streams, ONE
+ * activity strip (pinned above the composer by the containers) says in plain
+ * language what is happening; steps render as quiet one-line groups with a
+ * status glyph; ALL detail (inputs, result summaries, per-step evidence)
+ * lives behind a single "Show work" expander; answers lead, evidence
+ * collapses into "Sources (n)". Results stay rich: company cards, LIVE
+ * registry blocks (R-11 semantics untouched), proposals, typeset documents.
+ * Pure rendering — state lives in use-assistant-chat.tsx, the turn model in
+ * src/lib/assistant-turns.ts.
  */
 
 interface ToolInfo {
@@ -77,6 +88,7 @@ export function TurnView({
   onFollowUp?: (prompt: string) => void;
 }) {
   const companyIds = turn.final ? companyIdsFromEvidence(turn.final.evidence) : [];
+  const stepGroups = groupSteps(turn.steps);
   return (
     <div className="anim-fade-up mb-6">
       {/* User message */}
@@ -91,22 +103,17 @@ export function TurnView({
         <AnswerText key={i} text={t} className="mt-3" />
       ))}
 
-      {/* Tool steps — live registry results render their marked card group */}
-      {turn.steps.length > 0 ? (
-        <div className="mt-3 flex flex-col gap-1.5">
-          {turn.steps.map((step, i) => {
-            const live = liveDisplayOfStep(step);
-            return (
-              <div key={`${step.tool}-${i}`} className="flex flex-col gap-1.5">
-                <StepCard step={step} tools={tools} onApplyScreen={onApplyScreen} />
-                {live ? <LiveResultsBlock display={live} wide={wide} onFollowUp={onFollowUp} /> : null}
-              </div>
-            );
-          })}
+      {/* Steps: one quiet plain-language line per group (R-13). Live registry
+          results keep their unmistakable card group (R-11). */}
+      {stepGroups.length > 0 ? (
+        <div className="mt-3 flex flex-col gap-1">
+          {stepGroups.map((group, i) => (
+            <StepLine key={i} group={group} wide={wide} onFollowUp={onFollowUp} />
+          ))}
         </div>
       ) : null}
 
-      {/* Proposals as in-chat confirmation cards */}
+      {/* Proposals as in-chat confirmation cards — actions stay prominent */}
       {turn.proposals.length > 0 && turn.runId !== undefined ? (
         <div className="mt-3 flex flex-col gap-1.5">
           {turn.proposals.map((p) => (
@@ -120,18 +127,24 @@ export function TurnView({
         </div>
       ) : null}
 
-      {/* Final answer + designed results */}
+      {/* Final answer + designed results lead; sources collapse (R-13) */}
       {turn.final ? (
         <div className="mt-3">
           <AnswerText text={turn.final.answer} />
           {companyIds.length > 0 ? <CompanyCards ids={companyIds} wide={wide} /> : null}
-          {turn.final.evidence.length > 0 ? <EvidenceList evidence={turn.final.evidence} /> : null}
+          {turn.final.evidence.length > 0 ? (
+            <SourcesDisclosure evidence={turn.final.evidence} />
+          ) : null}
         </div>
+      ) : null}
+
+      {/* One expander per turn holds ALL step detail (inputs, results, evidence) */}
+      {turn.steps.length > 0 ? (
+        <ShowWork steps={turn.steps} tools={tools} onApplyScreen={onApplyScreen} />
       ) : null}
 
       {/* Status line */}
       <div className="mt-2 flex items-center gap-2 text-[10px] text-ink-faint">
-        {turn.status === "streaming" ? <ThinkingDots label="Working" /> : null}
         {turn.status === "interrupted" ? <span>Stopped before the run finished.</span> : null}
         {turn.status === "error" ? (
           <span className="text-flag-gate">Run failed: {turn.error}</span>
@@ -149,17 +162,191 @@ export function TurnView({
   );
 }
 
-/** Animated three-dot thinking indicator (text label keeps it a11y-honest). */
-export function ThinkingDots({ label }: { label: string }) {
+// ------------------------------------------------------------ activity strip
+
+/**
+ * THE run-activity state (R-13): one persistent strip, pinned above the
+ * composer by both containers while a run streams or a confirmed action
+ * executes. Animated presence (pulsing dot; a static accent dot under
+ * prefers-reduced-motion), a plain-language phase line from the current
+ * step, the LIVE treatment while an external registry is being fetched,
+ * and elapsed seconds.
+ */
+export function ActivityStrip({
+  turn,
+  executing,
+}: {
+  /** The currently streaming turn, if any. */
+  turn: Turn | null;
+  /** Phase text while a confirmed action executes (no streaming turn then). */
+  executing?: string | null;
+}) {
+  if (turn === null && !executing) return null;
+  const phase = turn ? currentPhase(turn) : { text: executing ?? "", live: false };
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="thinking-dots inline-flex items-center gap-0.5" aria-hidden>
-        <span />
-        <span />
-        <span />
-      </span>
-      {label}…
-    </span>
+    <div
+      role="status"
+      aria-live="polite"
+      className={cn(
+        "anim-fade-in mb-2 flex items-center gap-2.5 rounded-lg border px-3 py-2",
+        phase.live ? "border-accent/50 bg-accent/10" : "border-edge2 bg-panel2/60",
+      )}
+    >
+      <span className="pulse-dot size-2 shrink-0 rounded-full bg-accent" aria-hidden />
+      {phase.live ? <LiveBadge /> : null}
+      <span className="min-w-0 flex-1 truncate text-sm text-ink">{phase.text}</span>
+      {/* Keyed by run so the clock restarts when a new run begins. */}
+      <ElapsedSeconds key={turn ? turn.key : "executing"} />
+    </div>
+  );
+}
+
+/** Seconds since mount — remounted (via key) whenever a new run starts. */
+function ElapsedSeconds() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const id = window.setInterval(
+      () => setSeconds(Math.round((Date.now() - startedAt) / 1000)),
+      1000,
+    );
+    return () => window.clearInterval(id);
+  }, []);
+  return <span className="tnum shrink-0 text-xs text-ink-faint">{formatElapsed(seconds)}</span>;
+}
+
+// ----------------------------------------------------------------- step line
+
+/** Status glyph + one plain-language line per step group — no cards, no JSON. */
+function StepLine({
+  group,
+  wide,
+  onFollowUp,
+}: {
+  group: StepGroup;
+  wide?: boolean;
+  onFollowUp?: (prompt: string) => void;
+}) {
+  const liveDisplays = group.steps
+    .map((s) => liveDisplayOfStep(s))
+    .filter((d): d is Extract<ToolDisplay, { kind: "registry_candidates" }> => d !== null);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2 text-xs text-ink-dim">
+        {group.error ? (
+          <X size={12} aria-label="Failed" className="shrink-0 text-flag-gate" />
+        ) : group.done ? (
+          <Check size={12} aria-label="Done" className="shrink-0 text-ink-faint" />
+        ) : (
+          <span
+            className="pulse-dot size-1.5 shrink-0 rounded-full bg-accent"
+            role="img"
+            aria-label="Running"
+          />
+        )}
+        <span className={cn("min-w-0 truncate", group.error && "text-flag-gate")}>
+          {groupLabel(group)}
+        </span>
+        {group.live ? <LiveBadge /> : null}
+      </div>
+      {/* Live registry results stay unmissable (R-11) — simplified container,
+          same meaning: accent border, LIVE badge, honest per-source outcomes. */}
+      {liveDisplays.map((display, i) => (
+        <LiveResultsBlock key={i} display={display} wide={wide} onFollowUp={onFollowUp} />
+      ))}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ show work
+
+function argsSummary(args: Record<string, unknown>): string {
+  const entries = Object.entries(args).filter(([, v]) => v !== undefined && v !== null);
+  if (entries.length === 0) return "no arguments";
+  return entries
+    .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
+    .join(" · ");
+}
+
+/**
+ * The single per-turn expander holding everything that used to clutter the
+ * conversation: per-step inputs, result summaries, redactions and evidence.
+ * Collapsed by default (R-13 progressive disclosure, U2).
+ */
+function ShowWork({
+  steps,
+  tools,
+  onApplyScreen,
+}: {
+  steps: StepState[];
+  tools?: ToolInfo[];
+  onApplyScreen: (href: string) => void;
+}) {
+  return (
+    <details className="group mt-2">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] text-ink-faint transition-colors hover:text-ink-dim [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          size={11}
+          aria-hidden
+          className="transition-transform group-open:rotate-90"
+        />
+        Show work ({steps.length} step{steps.length === 1 ? "" : "s"})
+      </summary>
+      <div className="mt-1.5 flex flex-col divide-y divide-edge rounded-md border border-edge bg-panel2/30">
+        {steps.map((step, i) => (
+          <StepDetail key={`${step.tool}-${i}`} step={step} tools={tools} onApplyScreen={onApplyScreen} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+function StepDetail({
+  step,
+  tools,
+  onApplyScreen,
+}: {
+  step: StepState;
+  tools?: ToolInfo[];
+  onApplyScreen: (href: string) => void;
+}) {
+  const screenHref =
+    isScreenTool(step.tool) && !step.error ? screenerHrefFromScreenArgs(step.args) : null;
+  return (
+    <div className="px-2.5 py-2 text-[11px] text-ink-dim">
+      <div className="flex items-center gap-1.5">
+        <span className="font-medium text-ink" title={toolDescription(step.tool, tools)}>
+          {toolLabel(step.tool)}
+        </span>
+        {isLiveSourceTool(step.tool) ? <LiveBadge /> : null}
+        {!step.done ? <span className="text-ink-faint">running…</span> : null}
+      </div>
+      <div className="mt-1 break-words">
+        <span className="text-ink-faint">Inputs · </span>
+        {argsSummary(step.args)}
+      </div>
+      {step.summary ? (
+        <div className="mt-1">
+          <span className="text-ink-faint">Result · </span>
+          {step.summary}
+        </div>
+      ) : null}
+      {step.redacted && step.redacted.length > 0 ? (
+        <div className="mt-1 text-ink-faint">
+          Withheld by the confidential-egress gate: {step.redacted.join("; ")}
+        </div>
+      ) : null}
+      {step.error ? <div className="mt-1 text-flag-gate">{step.error}</div> : null}
+      {step.evidence.length > 0 ? <EvidenceChips evidence={step.evidence} /> : null}
+      {screenHref ? (
+        <button
+          className="mt-1.5 inline-flex cursor-pointer items-center gap-1 text-accent hover:underline"
+          onClick={() => onApplyScreen(screenHref)}
+        >
+          <Radar size={11} aria-hidden /> Apply these filters in the screener
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -185,86 +372,6 @@ export function AnswerText({ text, className }: { text: string; className?: stri
         {text}
       </ReactMarkdown>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------- step card
-
-function argsSummary(args: Record<string, unknown>): string {
-  const entries = Object.entries(args).filter(([, v]) => v !== undefined && v !== null);
-  if (entries.length === 0) return "no arguments";
-  return entries
-    .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`)
-    .join(" · ");
-}
-
-export function StepCard({
-  step,
-  tools,
-  onApplyScreen,
-}: {
-  step: StepState;
-  tools?: ToolInfo[];
-  onApplyScreen: (href: string) => void;
-}) {
-  const screenHref =
-    isScreenTool(step.tool) && !step.error ? screenerHrefFromScreenArgs(step.args) : null;
-  return (
-    <details
-      className={cn(
-        "group anim-fade-up relative overflow-hidden rounded-md border border-edge bg-panel2/40",
-        // Streaming shimmer while the tool runs (U6 latency honesty).
-        !step.done && "shimmer",
-      )}
-    >
-      <summary
-        className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-xs [&::-webkit-details-marker]:hidden"
-        title={toolDescription(step.tool, tools)}
-      >
-        {step.done ? (
-          step.error ? (
-            <X size={12} aria-label="Failed" className="shrink-0 text-flag-gate" />
-          ) : (
-            <Radar size={12} aria-hidden className="shrink-0 text-accent" />
-          )
-        ) : (
-          <Spinner className="size-3 shrink-0" />
-        )}
-        <span className="font-medium text-ink">{toolLabel(step.tool)}</span>
-        {isLiveSourceTool(step.tool) ? <LiveBadge /> : null}
-        <span className="min-w-0 flex-1 truncate text-ink-faint">
-          {step.done ? (step.error ?? step.summary ?? argsSummary(step.args)) : "running…"}
-        </span>
-        <ChevronDown size={12} aria-hidden className="shrink-0 text-ink-faint transition-transform group-open:rotate-180" />
-      </summary>
-      <div className="border-t border-edge px-2.5 py-2 text-[11px] text-ink-dim">
-        <div className="break-words">
-          <span className="text-ink-faint">Inputs · </span>
-          {argsSummary(step.args)}
-        </div>
-        {step.summary ? (
-          <div className="mt-1">
-            <span className="text-ink-faint">Result · </span>
-            {step.summary}
-          </div>
-        ) : null}
-        {step.redacted && step.redacted.length > 0 ? (
-          <div className="mt-1 text-ink-faint">
-            Withheld by the confidential-egress gate: {step.redacted.join("; ")}
-          </div>
-        ) : null}
-        {step.error ? <div className="mt-1 text-flag-gate">{step.error}</div> : null}
-        {step.evidence.length > 0 ? <EvidenceList evidence={step.evidence} /> : null}
-        {screenHref ? (
-          <button
-            className="mt-1.5 inline-flex cursor-pointer items-center gap-1 text-accent hover:underline"
-            onClick={() => onApplyScreen(screenHref)}
-          >
-            <Radar size={11} aria-hidden /> Apply these filters in the screener
-          </button>
-        ) : null}
-      </div>
-    </details>
   );
 }
 
@@ -524,10 +631,25 @@ export function CompanyCards({ ids, wide }: { ids: number[]; wide?: boolean }) {
 
 // ------------------------------------------------------------ evidence refs
 
-export function EvidenceList({ evidence }: { evidence: EvidenceRef[] }) {
+/**
+ * Collapsed sources affordance (R-13): the answer leads, the evidence chips
+ * are one click away behind "Sources (n)".
+ */
+export function SourcesDisclosure({ evidence }: { evidence: EvidenceRef[] }) {
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      <span className="text-[10px] uppercase tracking-wider text-ink-faint">Evidence</span>
+    <details className="group mt-2">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[11px] text-ink-faint transition-colors hover:text-ink-dim [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={11} aria-hidden className="transition-transform group-open:rotate-90" />
+        Sources ({evidence.length})
+      </summary>
+      <EvidenceChips evidence={evidence} />
+    </details>
+  );
+}
+
+function EvidenceChips({ evidence }: { evidence: EvidenceRef[] }) {
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
       {evidence.map((ref, i) => (
         <EvidenceChip key={`${ref.kind}-${ref.registryKey ?? ref.label}-${i}`} refItem={ref} />
       ))}

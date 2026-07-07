@@ -26,9 +26,10 @@ import type { NormalizedCompany, Provenance } from "@/lib/types";
  * persistence and scoring run for real.
  */
 
-const { discoverCompaniesMock, fetchRegistryCompanyMock } = vi.hoisted(() => ({
+const { discoverCompaniesMock, fetchRegistryCompanyMock, enrichCompanyMock } = vi.hoisted(() => ({
   discoverCompaniesMock: vi.fn<(criteria: DiscoveryCriteria) => Promise<DiscoveryResult>>(),
   fetchRegistryCompanyMock: vi.fn<() => Promise<RegistryFetchResult>>(),
+  enrichCompanyMock: vi.fn<() => Promise<{ enriched: string[] }>>(),
 }));
 
 vi.mock("@/connectors/discovery", async (importOriginal) => {
@@ -39,6 +40,13 @@ vi.mock("@/connectors/discovery", async (importOriginal) => {
 vi.mock("@/connectors/registry-search", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/connectors/registry-search")>();
   return { ...actual, fetchRegistryCompany: fetchRegistryCompanyMock };
+});
+
+// Confirmed batch ingests enrich each record in the same pass — that step is
+// live network, so it is mocked here.
+vi.mock("@/connectors/sync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/connectors/sync")>();
+  return { ...actual, enrichCompany: enrichCompanyMock };
 });
 
 const NOW = new Date("2026-07-07T00:00:00Z");
@@ -89,6 +97,8 @@ beforeEach(() => {
   delete process.env.DEALSCOUT_AI_SEND_CONFIDENTIAL;
   discoverCompaniesMock.mockReset();
   fetchRegistryCompanyMock.mockReset();
+  enrichCompanyMock.mockReset();
+  enrichCompanyMock.mockResolvedValue({ enriched: ["gleif"] });
   seed();
 });
 
