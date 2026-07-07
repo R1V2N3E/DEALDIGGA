@@ -93,15 +93,15 @@ export interface ScreenerColumnMeta {
 export const PINNED_COLUMNS: ScreenerColumnMeta[] = [
   { id: "company", label: "Company", width: 264, sort: "name", pinned: true },
   { id: "dealScore", label: "DealScore", width: 116, numeric: true, sort: "dealScore", pinned: true },
-  { id: "dims", label: "AQ / CP / SO", title: "AcquisitionQuality / CloseProbability / StandOutQuality", width: 118, sort: "raw", pinned: true },
-  { id: "status", label: "Status", width: 128, sort: "status", pinned: true },
+  { id: "dims", label: "AQ / CP / SO", title: "AcquisitionQuality / CloseProbability / StandOutQuality", width: 132, sort: "raw", pinned: true },
+  { id: "status", label: "Status", width: 132, sort: "status", pinned: true },
 ];
 
 export const COLUMN_SETS: Record<ColumnSetId, { label: string; columns: ScreenerColumnMeta[] }> = {
   overview: {
     label: "Overview",
     columns: [
-      { id: "ebitda", label: "EBITDA (est.)", width: 116, numeric: true, sort: "ebitda" },
+      { id: "ebitda", label: "EBITDA (est.)", width: 140, numeric: true, sort: "ebitda" },
       { id: "employees", label: "Employees", width: 92, numeric: true, sort: "employees" },
       { id: "region", label: "Region", width: 120, sort: "region" },
       { id: "industry", label: "Industry", width: 190, sort: "industry" },
@@ -111,8 +111,8 @@ export const COLUMN_SETS: Record<ColumnSetId, { label: string; columns: Screener
   financial: {
     label: "Financial",
     columns: [
-      { id: "revenue", label: "Revenue", width: 108, numeric: true, sort: "revenue" },
-      { id: "ebitda", label: "EBITDA (est.)", width: 116, numeric: true, sort: "ebitda" },
+      { id: "revenue", label: "Revenue", width: 124, numeric: true, sort: "revenue" },
+      { id: "ebitda", label: "EBITDA (est.)", width: 140, numeric: true, sort: "ebitda" },
       { id: "margin", label: "Margin", width: 86, numeric: true, sort: "margin" },
       { id: "marginPeers", label: "vs peers", title: "Net margin vs sector benchmark band", width: 118, sort: "marginPeers" },
       { id: "trend", label: "Trend", width: 100, numeric: true, sort: "trend" },

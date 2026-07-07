@@ -89,15 +89,18 @@ function MoneyCell({
   estimateBasis?: string;
 }) {
   if (filed !== null && filed !== undefined) {
-    return <span className="tnum text-xs">{formatApproxEur(filed, currency ?? "EUR")}</span>;
+    return (
+      <span className="tnum whitespace-nowrap text-xs">{formatApproxEur(filed, currency ?? "EUR")}</span>
+    );
   }
   if (estimateRange) {
+    const range = formatMoneyRange(estimateRange[0], estimateRange[1]);
     return (
       <span
-        className={cn("tnum text-xs text-ink-dim", lowConfCls)}
-        title={estimateBasis ? `Benchmark estimate — ${estimateBasis}` : "Benchmark estimate"}
+        className={cn("tnum whitespace-nowrap text-xs text-ink-dim", lowConfCls)}
+        title={`${range} est.${estimateBasis ? ` — ${estimateBasis}` : " — benchmark estimate"}`}
       >
-        {formatMoneyRange(estimateRange[0], estimateRange[1])}
+        {range}
         <span className="text-ink-faint"> est.</span>
       </span>
     );
@@ -178,8 +181,8 @@ export function buildScreenerColumns(
     status: (row) =>
       row.score ? (
         row.score.status === "ranked" ? (
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-dim">
-            <span className="size-1.5 rounded-full bg-tier-a" aria-hidden />
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-ink-dim">
+            <span className="size-1.5 shrink-0 rounded-full bg-tier-a" aria-hidden />
             Ranked
           </span>
         ) : (

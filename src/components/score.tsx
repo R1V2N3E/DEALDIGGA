@@ -124,21 +124,28 @@ export const STATUS_LABELS: Record<ScoreStatus, string> = {
   enrich: "In enrichment",
 };
 
+/** Compact single-line labels for the badge; the full phrasing lives in
+ * STATUS_LABELS (filter rail, data-health) and the hover title. */
+const STATUS_BADGE_LABELS: Partial<Record<ScoreStatus, string>> = {
+  stand_out_fail: "Parked",
+};
+
 /** Non-ranked lifecycle marker. Neutral tones; warm colors stay with flags. */
 export function StatusBadge({ status, reason }: { status: ScoreStatus; reason?: string | null }) {
   if (status === "ranked") return null;
+  const label = STATUS_BADGE_LABELS[status] ?? STATUS_LABELS[status] ?? status;
   return (
     <span
-      title={reason ?? undefined}
+      title={reason ?? STATUS_LABELS[status] ?? undefined}
       className={cn(
-        "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide",
+        "inline-flex max-w-full items-center truncate whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide",
         status === "disqualified"
           ? "border-flag-gate/30 bg-flag-gate/10 text-flag-gate"
           : "border-edge2 bg-panel2 text-ink-dim",
       )}
     >
       {/* Unknown future statuses render their raw id instead of breaking. */}
-      {STATUS_LABELS[status] ?? status}
+      {label}
     </span>
   );
 }
@@ -175,11 +182,11 @@ export function FlagChips({ flags, max = 2 }: { flags: ScoreFlag[]; max?: number
   const shown = flags.slice(0, max);
   const rest = flags.length - shown.length;
   return (
-    <span className="inline-flex flex-wrap items-center gap-1">
+    <span className="inline-flex max-w-full flex-nowrap items-center gap-1 overflow-hidden">
       {shown.map((f, i) => (
         <FlagChip key={`${f.id}-${i}`} flag={f} compact />
       ))}
-      {rest > 0 ? <span className="text-[10px] text-ink-faint">+{rest}</span> : null}
+      {rest > 0 ? <span className="shrink-0 text-[10px] text-ink-faint">+{rest}</span> : null}
     </span>
   );
 }
@@ -195,33 +202,40 @@ export interface DimBar {
 
 const DIM_SHORT: Record<DimensionId, string> = { aq: "AQ", cp: "CP", so: "SO" };
 
-/** Three stacked AQ/CP/SO micro-bars, fixed order, hatched when DC < 0.5. */
+/**
+ * Three stacked AQ/CP/SO micro-bars, fixed order. Each bar is tier-colored by
+ * its own score; low confidence (DC < 0.5) dims the fill rather than hatching
+ * it — most registry-only rows sit below 0.5, so a busy hatch read as noise.
+ */
 export function DimensionBars({ dims }: { dims: DimBar[] }) {
   const order: DimensionId[] = ["aq", "cp", "so"];
   return (
-    <span className="inline-flex w-24 flex-col gap-[3px]" aria-label="AQ / CP / SO dimension scores">
+    <span
+      className="inline-flex w-full max-w-[104px] flex-col justify-center gap-[3px]"
+      aria-label="AQ / CP / SO dimension scores"
+    >
       {order.map((id) => {
         const d = dims.find((x) => x.id === id);
         const score = d?.score ?? null;
-        const hatched = (d?.confidence ?? 1) < 0.5;
+        const lowConf = (d?.confidence ?? 1) < 0.5;
         return (
           <span
             key={id}
-            className="flex items-center gap-1"
+            className="flex items-center gap-1.5"
             title={`${DIM_SHORT[id]} ${score !== null ? Math.round(score) : "no data"}${
               d?.confidence != null ? ` · confidence ${d.confidence.toFixed(2)}` : ""
             }`}
           >
-            <span className="w-4 text-[9px] font-medium uppercase text-ink-faint">{DIM_SHORT[id]}</span>
-            <span className="h-[5px] flex-1 overflow-hidden rounded-full bg-panel2">
+            <span className="w-4 shrink-0 text-[9px] font-semibold uppercase leading-none text-ink-faint">
+              {DIM_SHORT[id]}
+            </span>
+            <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-edge2/60">
               {score !== null ? (
                 <span
-                  className="block h-full rounded-full"
+                  className={cn("block h-full rounded-full transition-[width]", lowConf && "opacity-45")}
                   style={{
-                    width: `${Math.min(100, Math.max(0, score))}%`,
-                    background: hatched
-                      ? `repeating-linear-gradient(45deg, var(--fg-faint), var(--fg-faint) 2px, transparent 2px, transparent 4px)`
-                      : "var(--fg-muted)",
+                    width: `${Math.min(100, Math.max(2, score))}%`,
+                    background: scoreStroke(score),
                   }}
                 />
               ) : null}
