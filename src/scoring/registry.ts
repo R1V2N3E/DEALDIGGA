@@ -75,6 +75,16 @@ const EXEC_ROLE_HINTS = [
   "ceo",
   "managing director",
   "geschäftsführer",
+  // German register roles (gds.rollenbezeichnung labels, P3-02b):
+  // "geschäftsführend" covers Geschäftsführender Gesellschafter/Direktor,
+  // which "geschäftsführer" does not substring-match; "persönlich haftender"
+  // (nominative) deliberately excludes "Vertreter des persönlich haftenden
+  // Gesellschafters".
+  "geschäftsführend",
+  "vorstand",
+  "inhaber",
+  "persönlich haftender",
+  "geschäftsleiter",
   "owner",
   "chairman",
 ];

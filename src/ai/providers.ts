@@ -4,9 +4,12 @@ import { schema } from "@/db";
 import type { AiClient, AiCompletionRequest, AiProviderId, AiStatus } from "./types";
 
 /**
- * Provider resolution: DB settings (set in the UI) override env vars; with no
- * key anywhere we return the fallback client, and every feature still works
- * through its deterministic path.
+ * Provider resolution. API keys: env vars take precedence over DB settings
+ * (security charter §2.3 — "Env-var keys are preferred over DB storage");
+ * the settings-KV keys remain the fallback for users without an env file.
+ * Non-secret preferences (provider choice, model pins) stay DB-first so the
+ * Settings UI keeps working. With no key anywhere we return the fallback
+ * client, and every feature still works through its deterministic path.
  */
 
 export function getSetting(db: DB, key: string): string | undefined {
@@ -30,8 +33,8 @@ interface ResolvedConfig {
 
 function resolveConfig(db: DB): ResolvedConfig {
   const pref = (getSetting(db, "ai_provider") ?? process.env.DEALSCOUT_AI_PROVIDER ?? "auto").toLowerCase();
-  const openaiKey = getSetting(db, "openai_api_key") ?? process.env.OPENAI_API_KEY;
-  const anthropicKey = getSetting(db, "anthropic_api_key") ?? process.env.ANTHROPIC_API_KEY;
+  const openaiKey = process.env.OPENAI_API_KEY || getSetting(db, "openai_api_key");
+  const anthropicKey = process.env.ANTHROPIC_API_KEY || getSetting(db, "anthropic_api_key");
   const openaiModel = getSetting(db, "openai_model") ?? process.env.OPENAI_MODEL ?? "gpt-4o-mini";
   const anthropicModel =
     getSetting(db, "anthropic_model") ?? process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-5";

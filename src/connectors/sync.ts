@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { DB } from "@/db";
 import { nowIso, schema } from "@/db";
 import { computeCohortStats } from "@/db/cohort";
@@ -6,27 +6,85 @@ import { bundleToNormalized, thesisToBuyBox, type CompanyRow } from "@/db/mapper
 import { computeDealScore } from "@/scoring";
 import type { DealScoreResult } from "@/lib/types";
 import { isNameSafeForEntityMatch, normalizeCompanyName } from "@/lib/entity-match";
+import type { ScanConfig, ScanSourceId } from "@/lib/scan-config";
+import { loadScanConfig } from "@/db/scan-config";
 import { CONNECTORS } from "./index";
-import type { ConnectorSearchQuery } from "./types";
+import type { Connector, ConnectorSearchQuery } from "./types";
 import { persistCompany, persistPatentScan, persistWebScan } from "./persist";
+import { openRegisterEnabled, openRegisterLookupDue, openRegisterStep } from "./openregister";
 import { probeWebsite } from "./websignal";
 import { scanPatents } from "./patentscan";
 import { scanWebsite, websiteFromEmail } from "./webscan";
 
 /**
  * Scan orchestration: thesis -> connector queries -> persist -> enrich ->
- * score -> alerts -> enrichment-queue drain. Caps and small concurrency keep
- * each scan polite.
+ * score -> alerts -> enrichment-queue drain. Per-scan caps come from the
+ * settings-KV scan config (src/lib/scan-config.ts, clamped to hard
+ * ceilings); per-request politeness (throttle/cache/SSRF) stays in
+ * src/connectors/http.ts and is not configurable.
  */
 
-const SEARCH_LIMIT_PER_CONNECTOR = 40;
-const ENRICH_CAP_PER_CONNECTOR = 18;
-const WEB_PROBE_CAP = 10;
 const ENRICH_CONCURRENCY = 3;
-/** Enrichment-queue batch per scan: ≤7 page fetches each keeps a scan polite. */
-const QUEUE_BATCH_PER_SCAN = 8;
 /** Re-scan a company website at most once per week (matches the crawl TTL). */
 const WEBSCAN_MIN_AGE_MS = 7 * 24 * 3600 * 1000;
+
+/**
+ * Depth attempts that yielded nothing (empty patch or error), per process:
+ * companyId -> timestamp. Without this, a company whose source publishes no
+ * officers/financials/ownership stays "due" forever and the queue drain
+ * never terminates. In-memory on purpose — observed absence of OPTIONAL
+ * depth data is not a fact we persist, and a retry after a restart or a day
+ * is exactly the polite cadence we want.
+ */
+const EMPTY_ENRICH_TTL_MS = 24 * 3600 * 1000;
+const globalSync = globalThis as unknown as {
+  __dsEmptyEnrichMemo?: Map<number, number>;
+  __dsWebscanAttemptMemo?: Map<number, number>;
+  __dsPatentAttemptMemo?: Map<number, number>;
+};
+const emptyEnrichMemo = (globalSync.__dsEmptyEnrichMemo ??= new Map<number, number>());
+/**
+ * Failed webscans of DERIVED (e-mail-domain) websites persist nothing by
+ * design — this memo stops the queue from retrying them within the same day
+ * so a drain loop terminates.
+ */
+const webscanAttemptMemo = (globalSync.__dsWebscanAttemptMemo ??= new Map<number, number>());
+/** Same for INCONCLUSIVE patent lookups (stay unknown, never persisted). */
+const patentAttemptMemo = (globalSync.__dsPatentAttemptMemo ??= new Map<number, number>());
+
+/** Connectors enabled by the scan config (source on/off switches). */
+function enabledConnectors(cfg: ScanConfig): Connector[] {
+  return CONNECTORS.filter((c) => cfg.sources[c.id as ScanSourceId] !== false);
+}
+
+/** registryKey prefix per issuing connector — the enrichment routing table. */
+const KEY_PREFIX_BY_CONNECTOR: Record<string, string> = {
+  gleif: "LEI:",
+  brreg: "NO:",
+  "recherche-entreprises": "FR:",
+  cvrapi: "DK:",
+  "de-handelsregister": "DE:",
+};
+
+/**
+ * Per-connector depth-batch override. The German portal's ToS cap (60
+ * requests/hour, ~4 requests per company) means its per-scan depth batch
+ * must stay tiny regardless of the configurable cap — the connector's own
+ * budget module is the hard stop, this keeps scans from even trying more.
+ */
+const ENRICH_BATCH_OVERRIDE: Record<string, number> = {
+  "de-handelsregister": 4,
+};
+
+/** Queue-drain slots per batch for the German source (~4 requests each). */
+const DE_QUEUE_SLOTS_PER_BATCH = 2;
+
+/**
+ * OpenRegister financials lookups per queue batch (P3-02c): each costs ~11
+ * credits (autocomplete + financials) against the monthly credit budget —
+ * capped so one drain never burns the month.
+ */
+const OPENREGISTER_SLOTS_PER_BATCH = 3;
 
 export interface ConnectorStats {
   found: number;
@@ -150,8 +208,14 @@ async function webscanCompany(db: DB, companyRow: CompanyRow): Promise<boolean> 
   return scan.ok && scan.facts.length > 0;
 }
 
-export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
+export async function runScan(
+  db: DB,
+  thesisId: number,
+  opts: { config?: ScanConfig } = {},
+): Promise<ScanResult> {
   const started = Date.now();
+  const cfg = opts.config ?? loadScanConfig(db);
+  const connectors = enabledConnectors(cfg);
   const thesis = db.select().from(schema.theses).where(eq(schema.theses.id, thesisId)).get();
   if (!thesis) throw new Error(`Thesis ${thesisId} not found`);
   const buyBox = thesisToBuyBox(thesis);
@@ -167,7 +231,7 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
 
   try {
     // ---- search + persist ----
-    for (const connector of CONNECTORS) {
+    for (const connector of connectors) {
       const countries = buyBox.countries.filter((c) => connector.searchCountries.includes(c));
       if (countries.length === 0) continue;
       const s: ConnectorStats = { found: 0, created: 0, updated: 0, enriched: 0, warnings: [] };
@@ -179,7 +243,7 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
         keywords: buyBox.keywords,
         employeesMin: buyBox.employeesMin,
         employeesMax: buyBox.employeesMax,
-        limit: SEARCH_LIMIT_PER_CONNECTOR,
+        limit: cfg.searchLimitPerConnector,
       };
       try {
         const result = await connector.search(query);
@@ -205,22 +269,31 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
           .all()
       : [];
 
-    for (const connector of CONNECTORS) {
+    for (const connector of connectors) {
       if (!connector.enrich) continue;
       const s = stats[connector.id];
       if (!s) continue;
 
       const candidates = touched
         .filter((c) => {
-          const sourcePrefix = connector.id === "gleif" ? "LEI:" : connector.id === "brreg" ? "NO:" : connector.id === "recherche-entreprises" ? "FR:" : "DK:";
-          if (!c.registryKey.startsWith(sourcePrefix)) return false;
+          const sourcePrefix = KEY_PREFIX_BY_CONNECTOR[connector.id];
+          if (!sourcePrefix || !c.registryKey.startsWith(sourcePrefix)) return false;
           const bundle = loadBundle(db, c);
-          const needsOfficers = bundle.officers.length === 0;
-          const needsFinancials = bundle.financials.length === 0;
-          const needsOwnership = c.inGroup === null && c.ownedByNaturalPersons === null;
+          // Only count a gap as "needs enrichment" when this source can
+          // actually fill it — GLEIF has no officers/financials endpoint, so
+          // those gaps must not keep its companies due forever.
+          if (Date.now() - (emptyEnrichMemo.get(c.id) ?? 0) <= EMPTY_ENRICH_TTL_MS) return false;
+          const needsOfficers =
+            connector.capabilities.includes("officers") && bundle.officers.length === 0;
+          const needsFinancials =
+            connector.capabilities.includes("financials") && bundle.financials.length === 0;
+          const needsOwnership =
+            connector.capabilities.includes("ownership") &&
+            c.inGroup === null &&
+            c.ownedByNaturalPersons === null;
           return needsOfficers || needsFinancials || needsOwnership;
         })
-        .slice(0, ENRICH_CAP_PER_CONNECTOR);
+        .slice(0, Math.min(cfg.enrichCapPerConnector, ENRICH_BATCH_OVERRIDE[connector.id] ?? Infinity));
 
       await mapWithConcurrency(candidates, ENRICH_CONCURRENCY, async (companyRow) => {
         try {
@@ -229,8 +302,11 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
           if (Object.keys(patch).length > 0) {
             persistCompany(db, { ...nc, ...patch, registryKey: nc.registryKey });
             s.enriched++;
+          } else {
+            emptyEnrichMemo.set(companyRow.id, Date.now());
           }
         } catch {
+          emptyEnrichMemo.set(companyRow.id, Date.now());
           s.warnings.push(`enrich failed for ${companyRow.registryKey}`);
         }
       });
@@ -239,7 +315,7 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
     // ---- website freshness probes ----
     const webCandidates = touched
       .filter((c) => c.website && !c.webFetchedAt)
-      .slice(0, WEB_PROBE_CAP);
+      .slice(0, cfg.webProbeCap);
     await mapWithConcurrency(webCandidates, ENRICH_CONCURRENCY, async (companyRow) => {
       const signal = await probeWebsite(companyRow.website as string);
       db.update(schema.companies)
@@ -326,7 +402,7 @@ export async function runScan(db: DB, thesisId: number): Promise<ScanResult> {
     // companies (webscan + connector depth), re-score, alert on crossings.
     let queueSummary = "";
     try {
-      const queue = await processEnrichmentQueue(db, { thesisId, limit: QUEUE_BATCH_PER_SCAN });
+      const queue = await processEnrichmentQueue(db, { thesisId, limit: cfg.queueBatchPerScan, config: cfg });
       if (queue.processed > 0) {
         queueSummary = ` Enrichment queue: ${queue.processed} processed, ${queue.newlyRanked.length} newly ranked.`;
       }
@@ -375,6 +451,8 @@ export interface EnrichmentQueueResult {
   processed: number;
   webscanned: number;
   connectorEnriched: number;
+  /** Companies that got filed financials from OpenRegister (P3-02c). */
+  financialsEnriched: number;
   /** Conclusive EPO patent lookups (P1-06), including 0-match absences. */
   patentsScanned: number;
   /** Companies where the lookup matched ≥1 EP application. */
@@ -385,9 +463,8 @@ export interface EnrichmentQueueResult {
 
 function connectorForKey(registryKey: string) {
   return CONNECTORS.find((c) => {
-    const prefix =
-      c.id === "gleif" ? "LEI:" : c.id === "brreg" ? "NO:" : c.id === "recherche-entreprises" ? "FR:" : "DK:";
-    return registryKey.startsWith(prefix);
+    const prefix = KEY_PREFIX_BY_CONNECTOR[c.id];
+    return Boolean(prefix) && registryKey.startsWith(prefix);
   });
 }
 
@@ -405,13 +482,17 @@ function connectorForKey(registryKey: string) {
  */
 export async function processEnrichmentQueue(
   db: DB,
-  opts: { thesisId?: number; limit?: number } = {},
+  opts: { thesisId?: number; limit?: number; config?: ScanConfig } = {},
 ): Promise<EnrichmentQueueResult> {
-  const limit = opts.limit ?? QUEUE_BATCH_PER_SCAN;
+  const cfg = opts.config ?? loadScanConfig(db);
+  const limit = opts.limit ?? cfg.queueBatchPerScan;
+  const sourceEnabled = (c: Connector | undefined) =>
+    Boolean(c) && cfg.sources[(c as Connector).id as ScanSourceId] !== false;
   const result: EnrichmentQueueResult = {
     processed: 0,
     webscanned: 0,
     connectorEnriched: 0,
+    financialsEnriched: 0,
     patentsScanned: 0,
     patentsMatched: 0,
     rescored: 0,
@@ -436,11 +517,15 @@ export async function processEnrichmentQueue(
     webscanDue: boolean;
     connectorDue: boolean;
     patentsDue: boolean;
+    financialsDue: boolean;
   }[] = [];
   const seenCompanies = new Set<number>();
   for (const item of queue) {
     if (seenCompanies.has(item.company.id)) continue;
-    const scannedAt = item.company.webScannedAt ? new Date(item.company.webScannedAt).getTime() : 0;
+    const scannedAt = Math.max(
+      item.company.webScannedAt ? new Date(item.company.webScannedAt).getTime() : 0,
+      webscanAttemptMemo.get(item.company.id) ?? 0,
+    );
     const webscanDue =
       Boolean(item.company.website || websiteFromEmail(item.company.email)) &&
       now - scannedAt > WEBSCAN_MIN_AGE_MS;
@@ -449,7 +534,12 @@ export async function processEnrichmentQueue(
     // prevents the queue from burning its batch on no-op re-enrichment.
     const connector = connectorForKey(item.company.registryKey);
     let connectorDue = false;
-    if (connector?.enrich) {
+    const lastEmptyAttempt = emptyEnrichMemo.get(item.company.id) ?? 0;
+    if (
+      connector?.enrich &&
+      sourceEnabled(connector) &&
+      now - lastEmptyAttempt > EMPTY_ENRICH_TTL_MS
+    ) {
       const bundle = loadBundle(db, item.company);
       // Ratio depth is due until the INPI/BCE ratio dataset was actually
       // consulted — rows from it carry a data.economie.gouv.fr ref. Filings
@@ -470,47 +560,94 @@ export async function processEnrichmentQueue(
         !item.company.website &&
         !websiteFromEmail(item.company.email) &&
         !item.company.websiteLookupAt;
+      // A gap counts only when this source can actually fill it (a GLEIF
+      // stub without officers must not stay due forever — gleif has no
+      // officers endpoint).
       connectorDue =
-        bundle.officers.length === 0 ||
-        bundle.financials.length === 0 ||
-        (item.company.inGroup === null && item.company.ownedByNaturalPersons === null) ||
+        (connector.capabilities.includes("officers") && bundle.officers.length === 0) ||
+        (connector.capabilities.includes("financials") && bundle.financials.length === 0) ||
+        (connector.capabilities.includes("ownership") &&
+          item.company.inGroup === null &&
+          item.company.ownedByNaturalPersons === null) ||
         missingRatioDepth ||
         websiteDiscoveryDue;
     }
 
     // Patent scan (P1-06): once per company, and only for names distinctive
     // enough for conservative matching — generic names stay unknown forever.
+    // Inconclusive lookups back off a day via the attempt memo.
     const patentsDue =
       !item.company.patentsScannedAt &&
+      now - (patentAttemptMemo.get(item.company.id) ?? 0) > EMPTY_ENRICH_TTL_MS &&
       isNameSafeForEntityMatch(normalizeCompanyName(item.company.name));
 
-    if (!webscanDue && !connectorDue && !patentsDue) continue; // nothing new to fetch
+    // German filed financials via OpenRegister (P3-02c) — due while the
+    // company has no financials rows and no fresh lookup marker.
+    let financialsDue = false;
+    if (openRegisterEnabled() && item.company.registryKey.startsWith("DE:")) {
+      const finCount =
+        db
+          .select({ n: sql<number>`count(*)` })
+          .from(schema.financials)
+          .where(eq(schema.financials.companyId, item.company.id))
+          .get()?.n ?? 0;
+      financialsDue = openRegisterLookupDue(item.company, finCount, now);
+    }
+
+    if (!webscanDue && !connectorDue && !patentsDue && !financialsDue) continue; // nothing new to fetch
     seenCompanies.add(item.company.id);
-    candidates.push({ ...item, webscanDue, connectorDue, patentsDue });
+    candidates.push({ ...item, webscanDue, connectorDue, patentsDue, financialsDue });
   }
   // Websites are the highest-DC-yield source (they fill AQ-durability and SO
   // gaps that registry depth cannot) — webscan-due companies go first.
-  const batch = [
+  let batch = [
     ...candidates.filter((c) => c.webscanDue),
     ...candidates.filter((c) => !c.webscanDue),
   ].slice(0, limit);
+  // German register depth is the most expensive fetch in the product (~4
+  // portal requests each under a 60/h ToS cap) — cap DE-depth slots per
+  // batch so one drain never monopolizes the portal budget. Companies beyond
+  // the slots keep their webscan/patent work and requeue for register depth.
+  let deSlots = DE_QUEUE_SLOTS_PER_BATCH;
+  let openRegisterSlots = OPENREGISTER_SLOTS_PER_BATCH;
+  batch = batch
+    .map((c) => {
+      if (!c.connectorDue || !c.company.registryKey.startsWith("DE:")) return c;
+      if (deSlots > 0) {
+        deSlots--;
+        return c;
+      }
+      return { ...c, connectorDue: false };
+    })
+    .map((c) => {
+      if (!c.financialsDue) return c;
+      if (openRegisterSlots > 0) {
+        openRegisterSlots--;
+        return c;
+      }
+      return { ...c, financialsDue: false };
+    })
+    .filter((c) => c.connectorDue || c.webscanDue || c.patentsDue || c.financialsDue);
 
-  for (const { score, company, connectorDue, patentsDue } of batch) {
+  for (const { score, company, connectorDue, patentsDue, financialsDue } of batch) {
     result.processed++;
 
     // 1. Source-connector depth (FR filed ratios + ADEME website discovery,
     //    NO accounts, GLEIF relations) — first, so a website discovered here
     //    is webscanned in the same pass.
     const connector = connectorForKey(company.registryKey);
-    if (connector?.enrich && connectorDue) {
+    if (connector?.enrich && connectorDue && sourceEnabled(connector)) {
       try {
         const nc = bundleToNormalized(loadBundle(db, company));
         const patch = await connector.enrich(nc);
         if (Object.keys(patch).length > 0) {
           persistCompany(db, { ...nc, ...patch, registryKey: nc.registryKey });
           result.connectorEnriched++;
+        } else {
+          emptyEnrichMemo.set(company.id, Date.now());
         }
       } catch {
+        emptyEnrichMemo.set(company.id, Date.now());
         // best-effort per connector
       }
       // Record the FR website-discovery attempt even when it found nothing,
@@ -528,12 +665,29 @@ export async function processEnrichmentQueue(
       }
     }
 
+    // 1b. German filed financials via OpenRegister (P3-02c): aggregator data
+    //     fills only what the register cannot provide (memo §5); on a miss
+    //     the estimation ladder stays the honest basis. Conclusive lookups
+    //     (found or observed absence) are recorded in provJson so the queue
+    //     never re-spends credits inside the 30-day window.
+    if (financialsDue) {
+      try {
+        if (await openRegisterStep(db, company)) result.financialsEnriched++;
+      } catch {
+        // best-effort: non-conclusive failures retry on a later drain
+      }
+    }
+
     // 2. Website deep scan (robots-aware, evidence-backed facts) on the
     //    reloaded row — picks up a website discovered in step 1.
     const freshCompany =
       db.select().from(schema.companies).where(eq(schema.companies.id, company.id)).get() ?? company;
-    const scannedAt = freshCompany.webScannedAt ? new Date(freshCompany.webScannedAt).getTime() : 0;
+    const scannedAt = Math.max(
+      freshCompany.webScannedAt ? new Date(freshCompany.webScannedAt).getTime() : 0,
+      webscanAttemptMemo.get(company.id) ?? 0,
+    );
     if (now - scannedAt > WEBSCAN_MIN_AGE_MS) {
+      webscanAttemptMemo.set(company.id, Date.now());
       try {
         if (await webscanCompany(db, freshCompany)) result.webscanned++;
       } catch {
@@ -550,6 +704,8 @@ export async function processEnrichmentQueue(
         persistPatentScan(db, company.id, scan);
         if (scan.patents.length > 0) result.patentsMatched++;
         result.patentsScanned++;
+      } else {
+        patentAttemptMemo.set(company.id, Date.now());
       }
     }
 
@@ -597,9 +753,14 @@ export async function enrichCompany(db: DB, companyId: number): Promise<{ enrich
 
   for (const connector of CONNECTORS) {
     if (!connector.enrich) continue;
-    const prefix =
-      connector.id === "gleif" ? "LEI:" : connector.id === "brreg" ? "NO:" : connector.id === "recherche-entreprises" ? "FR:" : "DK:";
-    if (!companyRow.registryKey.startsWith(prefix)) continue;
+    const prefix = KEY_PREFIX_BY_CONNECTOR[connector.id];
+    // GLEIF enriches by LEI, not key prefix: a company whose key was upgraded
+    // to its issuing register (e.g. LEI:… -> DE:…) keeps its ownership path.
+    const applies =
+      connector.id === "gleif"
+        ? Boolean(nc.lei) || companyRow.registryKey.startsWith("LEI:")
+        : Boolean(prefix) && companyRow.registryKey.startsWith(prefix);
+    if (!applies) continue;
     try {
       const patch = await connector.enrich(nc);
       if (Object.keys(patch).length > 0) {
@@ -608,6 +769,24 @@ export async function enrichCompany(db: DB, companyId: number): Promise<{ enrich
       }
     } catch {
       // best-effort per connector
+    }
+  }
+
+  // German filed financials (P3-02c): the profile Enrich action consults
+  // OpenRegister when the register entry still has no filed accounts.
+  if (openRegisterEnabled() && companyRow.registryKey.startsWith("DE:")) {
+    const finCount =
+      db
+        .select({ n: sql<number>`count(*)` })
+        .from(schema.financials)
+        .where(eq(schema.financials.companyId, companyRow.id))
+        .get()?.n ?? 0;
+    if (openRegisterLookupDue(companyRow, finCount)) {
+      try {
+        if (await openRegisterStep(db, companyRow)) enriched.push("openregister");
+      } catch {
+        // best-effort
+      }
     }
   }
 

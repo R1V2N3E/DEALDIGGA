@@ -13,6 +13,7 @@ import {
 import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
+  Bookmark,
   CornerDownLeft,
   Crosshair,
   KanbanSquare,
@@ -36,6 +37,7 @@ import {
   type CompanySearchItem,
   type NavTarget,
 } from "@/lib/palette";
+import { savedViewHref, type SavedViewDto } from "@/lib/screener-params";
 import type { Tier } from "@/lib/types";
 
 /**
@@ -88,17 +90,20 @@ interface ActionItem {
 type PaletteItem =
   | { kind: "company"; company: CompanySearchItem }
   | { kind: "nav"; target: NavTarget }
+  | { kind: "view"; view: SavedViewDto }
   | { kind: "action"; action: ActionItem };
 
 function itemKey(item: PaletteItem): string {
   if (item.kind === "company") return `c-${item.company.id}`;
   if (item.kind === "nav") return `n-${item.target.id}`;
+  if (item.kind === "view") return `v-${item.view.id}`;
   return `a-${item.action.id}`;
 }
 
 const GROUP_LABELS: Record<PaletteItem["kind"], string> = {
   company: "Companies",
   nav: "Navigate",
+  view: "Saved views",
   action: "Actions",
 };
 
@@ -251,6 +256,35 @@ export function CommandPalette() {
     };
   }, [query, open]);
 
+  // --------------------------------------------------------- saved views
+  // Static registration on open (R-03b): views are few — fetched once per
+  // palette open, thesis-scoped to the screener's URL context when on the
+  // screener, every scope elsewhere. Failures degrade to an absent group.
+
+  // Last-known list renders while a fresh fetch lands (views change rarely);
+  // the abort guard keeps out-of-order responses from crossing opens.
+  const [savedViews, setSavedViews] = useState<SavedViewDto[]>([]);
+
+  useEffect(() => {
+    if (!open) return;
+    const ctl = new AbortController();
+    let url = "/api/views";
+    if (window.location.pathname.startsWith("/screener")) {
+      const thesis = new URLSearchParams(window.location.search).get("thesis");
+      url += `?thesis=${thesis && /^\d+$/.test(thesis) ? thesis : ""}`;
+    }
+    fetch(url, { signal: ctl.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<{ views: SavedViewDto[] }>;
+      })
+      .then((data) => setSavedViews(data.views))
+      .catch(() => {
+        /* palette stays usable without the group */
+      });
+    return () => ctl.abort();
+  }, [open]);
+
   // ------------------------------------------------------------- actions
 
   const companyId = useMemo(() => {
@@ -343,6 +377,14 @@ export function CommandPalette() {
     () => filterByQuery(NAV_TARGETS, query, (t) => ({ label: t.label, keywords: t.keywords })),
     [query],
   );
+  const viewMatches = useMemo(
+    () =>
+      filterByQuery(savedViews, query, (v) => ({
+        label: v.name,
+        keywords: ["view", "saved view", v.thesisName ?? "any buy-box"],
+      })),
+    [savedViews, query],
+  );
   const actionMatches = useMemo(
     () => filterByQuery(actions, query, (a) => ({ label: a.label, keywords: a.keywords })),
     [actions, query],
@@ -352,9 +394,10 @@ export function CommandPalette() {
     () => [
       ...results.map((company) => ({ kind: "company", company }) as const),
       ...navMatches.map((target) => ({ kind: "nav", target }) as const),
+      ...viewMatches.map((view) => ({ kind: "view", view }) as const),
       ...actionMatches.map((action) => ({ kind: "action", action }) as const),
     ],
-    [results, navMatches, actionMatches],
+    [results, navMatches, viewMatches, actionMatches],
   );
 
   const active = flat.length === 0 ? -1 : Math.min(activeIndex, flat.length - 1);
@@ -373,6 +416,10 @@ export function CommandPalette() {
       } else if (item.kind === "nav") {
         close();
         router.push(item.target.route);
+      } else if (item.kind === "view") {
+        // Jumping to a saved view = navigating to its URL (S6/S7).
+        close();
+        router.push(savedViewHref(item.view));
       } else {
         void runAction(item.action.id);
       }
@@ -560,6 +607,17 @@ function PaletteItemContent({ item }: { item: PaletteItem }) {
         <span className="flex shrink-0 items-center gap-1">
           <Kbd>g</Kbd>
           <Kbd>{item.target.gKey}</Kbd>
+        </span>
+      </>
+    );
+  }
+  if (item.kind === "view") {
+    return (
+      <>
+        <Bookmark size={15} aria-hidden className="shrink-0 text-ink-faint" />
+        <span className="min-w-0 flex-1 truncate">{item.view.name}</span>
+        <span className="max-w-40 shrink-0 truncate text-[10px] uppercase tracking-wider text-ink-faint">
+          {item.view.thesisName ?? "Any buy-box"}
         </span>
       </>
     );

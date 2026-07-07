@@ -71,18 +71,26 @@ describe("screener URL state", () => {
     expect(state.scoreMin).toBe(60);
   });
 
+  it("round-trips the active saved-view marker (S7) and drops junk ids", () => {
+    expect(parse("view=12").view).toBe(12);
+    expect(parse("view=abc").view).toBeUndefined();
+    const qs = serializeScreenerParams({ ...DEFAULT_STATE, view: 12 }).toString();
+    expect(qs).toBe("view=12");
+  });
+
   it("keeps cols scoped to the active set's column ids", () => {
     const state = parse("set=financial&cols=revenue,ownerAge,nonsense");
     expect(state.cols).toEqual(["revenue"]);
   });
 
-  it("query key ignores presentation-only state (set/cols/density)", () => {
+  it("query key ignores presentation-only state (set/cols/density/view)", () => {
     const a = screenerQueryKey({ ...DEFAULT_STATE, set: "overview", density: "default" });
     const b = screenerQueryKey({
       ...DEFAULT_STATE,
       set: "standout",
       cols: ["patents"],
       density: "compact",
+      view: 4,
     });
     expect(a).toBe(b);
     const c = screenerQueryKey({ ...DEFAULT_STATE, countries: ["NO"] });

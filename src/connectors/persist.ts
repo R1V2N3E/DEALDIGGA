@@ -18,6 +18,9 @@ function normName(name: string): string {
     .trim();
 }
 
+/** Sources that ARE the register of record for their fields (memo §5). */
+const ISSUING_REGISTRIES = new Set<string>(["brreg", "recherche-entreprises", "cvrapi", "de-handelsregister"]);
+
 export interface PersistResult {
   companyId: number;
   created: boolean;
@@ -51,6 +54,19 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
   const fields: Record<string, unknown> = {};
   const setField = (column: string, provKey: string, value: unknown, p?: Provenance) => {
     if (value === undefined || value === null || value === "") return;
+    // Merge rule (add-data-connector skill / P3-02b memo §5): a field sourced
+    // from an issuing registry is never overwritten by an aggregator or web
+    // source — e.g. GLEIF must not flip a Handelsregister status back.
+    const existing = prov[provKey];
+    if (
+      p &&
+      existing &&
+      existing.source !== p.source &&
+      ISSUING_REGISTRIES.has(existing.source) &&
+      !ISSUING_REGISTRIES.has(p.source)
+    ) {
+      return;
+    }
     fields[column] = value;
     if (p) prov[provKey] = p;
   };
@@ -103,6 +119,11 @@ export function persistCompany(db: DB, nc: NormalizedCompany): PersistResult {
     setField("webCopyrightYear", "webSignal", nc.webSignal.copyrightYear);
     setField("webLastModified", "webSignal", nc.webSignal.lastModified);
     setField("webFetchedAt", "webSignal", nc.webSignal.fetchedAt);
+  }
+  // Record officer-list provenance so freshness/staleness checks (e.g. the
+  // de-handelsregister 30-day SI cache rule) can read it back from the row.
+  if (nc.officers && nc.officers.list.length > 0) {
+    prov.officers = nc.officers.prov;
   }
 
   let companyId: number;

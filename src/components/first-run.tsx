@@ -101,7 +101,8 @@ export function FirstRunSetup({ hasThesis, firstThesisId }: { hasThesis: boolean
         </div>
         <p className="mt-4 text-[11px] leading-relaxed text-ink-faint">
           Live sources: Brønnøysundregistrene (NO) · recherche-entreprises + INPI accounts (FR) · GLEIF LEI
-          (DACH/global) · CVR via cvrapi.dk (DK). A scan takes 15–60 seconds depending on the registries.
+          (DACH/global) · CVR via cvrapi.dk (DK). At production caps a scan takes a few minutes; enrichment
+          continues in the background.
         </p>
       </div>
     </Card>

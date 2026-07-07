@@ -44,8 +44,10 @@ import {
   activeFilterCount,
   columnsForSet,
   parseScreenerParams,
+  savedViewHref,
   screenerQueryKey,
   serializeScreenerParams,
+  type SavedViewDto,
   type ScreenerFacets,
   type ScreenerResponse,
   type ScreenerRow,
@@ -54,6 +56,7 @@ import {
 } from "@/lib/screener-params";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { buildScreenerColumns, ScoreBreakdown } from "./columns";
+import { SavedViewsMenu } from "./saved-views";
 
 const PAGE = 80;
 const EXPANDED_HEIGHT = 280;
@@ -94,10 +97,12 @@ export function Screener({
   initialState,
   initialData,
   theses,
+  initialViews,
 }: {
   initialState: ScreenerState;
   initialData: ScreenerResponse;
   theses: ThesisOption[];
+  initialViews: SavedViewDto[];
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -122,6 +127,33 @@ export function Screener({
       else window.history.replaceState(null, "", url);
     },
     [state, pathname],
+  );
+
+  // ---------------------------------------------------------- saved views
+
+  const [views, setViews] = useState<SavedViewDto[]>(initialViews);
+
+  /**
+   * Applying a view = rewriting the URL from its stored S6 state (plus the
+   * row's thesis scope and the view marker). The URL stays the single
+   * source of truth — the state memo above re-derives everything from it.
+   */
+  const applyView = useCallback((view: SavedViewDto, mode: "push" | "replace") => {
+    const url = savedViewHref(view);
+    if (mode === "push") window.history.pushState(null, "", url);
+    else window.history.replaceState(null, "", url);
+  }, []);
+
+  const onThesisChange = useCallback(
+    (raw: string) => {
+      const target = raw ? Number(raw) : undefined;
+      // A thesis's default view applies on selection (S7); the URL then
+      // carries the full state, so it stays reproducible and shareable.
+      const def = views.find((v) => (v.thesisId ?? undefined) === target && v.isDefault);
+      if (def) applyView(def, "push");
+      else updateState({ thesis: target, view: undefined }, "push");
+    },
+    [views, applyView, updateState],
   );
 
   // ------------------------------------------------------------- row data
@@ -745,9 +777,7 @@ export function Screener({
         <Select
           aria-label="Thesis"
           value={state.thesis?.toString() ?? ""}
-          onChange={(e) =>
-            updateState({ thesis: e.target.value ? Number(e.target.value) : undefined }, "push")
-          }
+          onChange={(e) => onThesisChange(e.target.value)}
         >
           <option value="">Best score (any buy-box)</option>
           {theses.map((t) => (
@@ -773,6 +803,16 @@ export function Screener({
             </button>
           ))}
         </div>
+        {/* Saved views (S7) */}
+        <SavedViewsMenu
+          state={state}
+          theses={theses}
+          views={views}
+          onViewsChange={setViews}
+          onApply={applyView}
+          onClearActiveView={() => updateState({ view: undefined }, "replace")}
+          flash={flash}
+        />
         <details className="relative">
           <summary
             className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md border border-edge2 px-3 py-1.5 text-sm text-ink hover:bg-panel2 [&::-webkit-details-marker]:hidden"

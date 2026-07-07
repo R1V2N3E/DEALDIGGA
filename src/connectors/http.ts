@@ -17,6 +17,9 @@ import { isIP } from "node:net";
  *  - data.epo.org (linked-data SPARQL) publishes fair-use terms, no hard
  *    limit → 1 req/s default, 1 request per company, 24h response cache.
  *  - data.ademe.fr (data-fair API) publishes no hard limit → 1 req/s default.
+ *  - www.handelsregister.de: ToS cap 60 requests/hour (criminal exposure per
+ *    docs/german-registry-access.md) → 72s min interval (≤50/h) here, plus a
+ *    rolling-hour hard budget inside the connector itself (belt and braces).
  */
 
 const USER_AGENT = "DealScout/0.1 (open-data M&A research; local single-user tool)";
@@ -25,6 +28,7 @@ const DEFAULT_TTL_MS = 6 * 3600 * 1000;
 const DEFAULT_MIN_INTERVAL_PER_HOST_MS = 1000;
 const HOST_MIN_INTERVAL_MS: Record<string, number> = {
   "recherche-entreprises.api.gouv.fr": 300, // documented allowance: 7 req/s
+  "www.handelsregister.de": 72_000, // ToS: 60/h hard cap → ≤50/h with headroom
 };
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -71,6 +75,9 @@ export interface PoliteResponse {
   status: number;
   body: string;
   fromCache: boolean;
+  /** Response headers of the final hop; absent on cache hits. Needed by
+   *  session-based portals (Set-Cookie) — most connectors can ignore it. */
+  headers?: Headers;
 }
 
 /** True for loopback, private, link-local, CGNAT, multicast, reserved ranges. */
@@ -193,7 +200,8 @@ export async function politeFetch(url: string, opts: PoliteFetchOptions = {}): P
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     let currentUrl = new URL(url);
     let res: Response;
@@ -201,6 +209,10 @@ export async function politeFetch(url: string, opts: PoliteFetchOptions = {}): P
     for (;;) {
       await assertUrlAllowed(currentUrl, opts);
       await throttleHost(currentUrl.host);
+      // Arm the timeout only after the polite wait: long throttle intervals
+      // (e.g. 72s for handelsregister.de) must not consume the fetch budget.
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), timeoutMs);
       res = await fetch(currentUrl, {
         method,
         headers: { "User-Agent": USER_AGENT, Accept: "application/json", ...opts.headers },
@@ -228,9 +240,9 @@ export async function politeFetch(url: string, opts: PoliteFetchOptions = {}): P
         for (const [k] of oldest) cache.delete(k);
       }
     }
-    return { status: res.status, body, fromCache: false };
+    return { status: res.status, body, fromCache: false, headers: res.headers };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 

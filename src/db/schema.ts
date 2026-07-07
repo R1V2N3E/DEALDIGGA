@@ -209,6 +209,31 @@ export const theses = sqliteTable("theses", {
   updatedAt: text("updated_at").notNull(),
 });
 
+/**
+ * Saved screener views (ux charter §3 S7, roadmap R-03b). Internal class —
+ * named bookmarks over the screener's canonical URL state (S6).
+ * `state` stores the serialized searchParams string produced by
+ * src/lib/screener-params.ts with meta params (thesis/view) stripped —
+ * the thesis scope lives on thesis_id. Params unknown to the current
+ * version are preserved verbatim (S6 forward-compat).
+ */
+export const savedViews = sqliteTable(
+  "saved_views",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    /** NULL = the thesis-less "Best score (any buy-box)" screener context. */
+    thesisId: integer("thesis_id").references(() => theses.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** Serialized screener URL state (query-string form, not JSON). */
+    state: text("state").notNull(),
+    /** At most one default per thesis scope — enforced in src/db/saved-views.ts. */
+    isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [index("saved_views_thesis_idx").on(t.thesisId)],
+);
+
 export const scores = sqliteTable(
   "scores",
   {

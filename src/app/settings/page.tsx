@@ -1,10 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, Cpu, Database, Globe2, Moon, Sun } from "lucide-react";
+import { BookOpen, Cpu, Database, Globe2, Moon, Radar, Sun } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Input, Label, Select, Spinner, cn } from "@/components/ui";
 import { useConfirm } from "@/components/confirm-dialog";
-import { countryFlag } from "@/lib/format";
+import { countryFlag, timeAgo } from "@/lib/format";
+import {
+  parseScanConfig,
+  SCAN_CONFIG_CEILINGS,
+  type ScanConfig,
+  type ScanSourceId,
+} from "@/lib/scan-config";
 import { setTheme, type Theme } from "@/lib/theme";
 import { useAppliedTheme } from "@/components/theme-sync";
 
@@ -31,9 +37,43 @@ interface ConnectorInfo {
   health: { ok: boolean; detail: string };
 }
 
+interface ScanStatusData {
+  runningSince: string | null;
+  progress: { phase: string; queueBatches: number; queueProcessed: number } | null;
+  lastCycle: {
+    trigger: string;
+    startedAt: string;
+    finishedAt: string;
+    durationMs: number;
+    ok: boolean;
+    error?: string;
+    totals: { found: number; created: number; queueProcessed: number; newlyRanked: number };
+  } | null;
+  autoScan: { enabled: boolean; intervalHours: number };
+  nextRunAt: string | null;
+  /** Computed at fetch time (render must stay pure). */
+  nextRunLabel: string;
+}
+
+const SOURCE_LABELS: Record<ScanSourceId, string> = {
+  brreg: "Norway (Brønnøysund)",
+  "recherche-entreprises": "France (recherche-entreprises)",
+  gleif: "GLEIF (LEI, incl. DACH)",
+  cvrapi: "Denmark (cvrapi)",
+  "de-handelsregister": "Germany (Handelsregister, 60/h cap)",
+};
+
+const CAP_FIELDS: { key: keyof Omit<ScanConfig, "sources">; label: string; hint: string }[] = [
+  { key: "searchLimitPerConnector", label: "Search cap / source / scan", hint: "companies fetched via paged search" },
+  { key: "enrichCapPerConnector", label: "Depth cap / source / scan", hint: "officers, accounts, ownership lookups" },
+  { key: "queueBatchPerScan", label: "Enrichment batch size", hint: "queue companies per batch" },
+  { key: "queueDrainBatchesPerCycle", label: "Batches / cycle", hint: "drain budget per hands-off cycle" },
+];
+
 export default function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[] | null>(null);
+  const [scanStatus, setScanStatus] = useState<ScanStatusData | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -67,7 +107,29 @@ export default function SettingsPage() {
       .then((r) => r.json())
       .then((d: { connectors: ConnectorInfo[] }) => setConnectors(d.connectors))
       .catch(() => setConnectors([]));
+    const loadScan = () =>
+      fetch("/api/scan/cycle")
+        .then((r) => r.json())
+        .then((d: Omit<ScanStatusData, "nextRunLabel">) =>
+          setScanStatus({
+            ...d,
+            nextRunLabel:
+              d.nextRunAt && new Date(d.nextRunAt).getTime() > Date.now()
+                ? new Date(d.nextRunAt).toLocaleString()
+                : "on the next scheduler tick (≤1 min)",
+          }),
+        )
+        .catch(() => {});
+    loadScan();
+    const t = setInterval(loadScan, 15_000);
+    return () => clearInterval(t);
   }, [applySettings]);
+
+  // Scan scope + caps ride in the form as the serialized scan_config value.
+  const scanCfg = parseScanConfig(form.scan_config);
+  function patchScanCfg(patch: Partial<ScanConfig>) {
+    setForm({ ...form, scan_config: JSON.stringify({ ...scanCfg, ...patch }) });
+  }
 
   // Applies instantly (trivially reversible); persistence reported honestly.
   async function pickTheme(next: Theme) {
@@ -157,12 +219,15 @@ export default function SettingsPage() {
           </div>
           <div>
             <Label>
-              OpenAI API key {data?.envKeys.openai ? <span className="text-accent">(also set via env)</span> : null}
+              OpenAI API key{" "}
+              {data?.envKeys.openai ? <span className="text-accent">(configured via environment)</span> : null}
             </Label>
             <Input
               type="password"
               value={form.openai_api_key ?? ""}
               placeholder="sk-…"
+              readOnly={data?.envKeys.openai}
+              title={data?.envKeys.openai ? "Set via OPENAI_API_KEY in .env.local — the environment key takes precedence" : undefined}
               onChange={(e) => setForm({ ...form, openai_api_key: e.target.value })}
             />
           </div>
@@ -177,12 +242,14 @@ export default function SettingsPage() {
           <div>
             <Label>
               Anthropic API key{" "}
-              {data?.envKeys.anthropic ? <span className="text-accent">(also set via env)</span> : null}
+              {data?.envKeys.anthropic ? <span className="text-accent">(configured via environment)</span> : null}
             </Label>
             <Input
               type="password"
               value={form.anthropic_api_key ?? ""}
               placeholder="sk-ant-…"
+              readOnly={data?.envKeys.anthropic}
+              title={data?.envKeys.anthropic ? "Set via ANTHROPIC_API_KEY in .env.local — the environment key takes precedence" : undefined}
               onChange={(e) => setForm({ ...form, anthropic_api_key: e.target.value })}
             />
           </div>
@@ -274,6 +341,129 @@ export default function SettingsPage() {
             ))}
           </ul>
         )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2">
+              <Radar size={15} /> Scan operations
+            </span>
+          }
+          subtitle="Hands-off rhythm: what each scan covers and when it runs on its own"
+          action={
+            scanStatus?.runningSince ? (
+              <Badge tone="sky">running</Badge>
+            ) : scanStatus?.autoScan.enabled ? (
+              <Badge tone="green">auto</Badge>
+            ) : (
+              <Badge tone="neutral">manual only</Badge>
+            )
+          }
+        />
+        <div className="flex flex-col gap-1 border-b border-edge px-4 py-3 text-xs text-ink-dim">
+          {scanStatus?.runningSince ? (
+            <span>
+              Scan running since {timeAgo(scanStatus.runningSince)}
+              {scanStatus.progress
+                ? ` — ${scanStatus.progress.phase}, ${scanStatus.progress.queueProcessed} queue companies processed`
+                : ""}
+              .
+            </span>
+          ) : scanStatus?.lastCycle ? (
+            <span>
+              Last cycle {timeAgo(scanStatus.lastCycle.startedAt)} ({scanStatus.lastCycle.trigger}) —{" "}
+              {scanStatus.lastCycle.ok ? (
+                <>
+                  found <span className="tnum">{scanStatus.lastCycle.totals.found}</span>, created{" "}
+                  <span className="tnum">{scanStatus.lastCycle.totals.created}</span>, enriched{" "}
+                  <span className="tnum">{scanStatus.lastCycle.totals.queueProcessed}</span> from the queue,{" "}
+                  <span className="tnum">{scanStatus.lastCycle.totals.newlyRanked}</span> newly ranked in{" "}
+                  {Math.max(1, Math.round(scanStatus.lastCycle.durationMs / 60_000))} min
+                </>
+              ) : (
+                <span className="text-flag-gate">failed — {scanStatus.lastCycle.error ?? "unknown error"}</span>
+              )}
+              .
+            </span>
+          ) : (
+            <span>No scan cycle recorded yet.</span>
+          )}
+          {!scanStatus?.runningSince && scanStatus?.autoScan.enabled ? (
+            <span>Next auto-scan: {scanStatus.nextRunLabel}.</span>
+          ) : null}
+        </div>
+        <div className="grid gap-4 p-4 md:grid-cols-2">
+          <div className="flex flex-col gap-3">
+            <label className="flex items-start gap-2 text-xs text-ink-dim">
+              <input
+                type="checkbox"
+                className="mt-0.5 accent-accent"
+                checked={form.auto_scan_enabled === "true"}
+                onChange={(e) => setForm({ ...form, auto_scan_enabled: e.target.checked ? "true" : "false" })}
+              />
+              <span>
+                <span className="font-medium text-ink">Auto-scan</span> — scan every active buy-box and drain the
+                enrichment queue on a fixed interval, in the running server. Off = manual scans and{" "}
+                <span className="font-mono text-[11px]">npm run scan</span> only.
+              </span>
+            </label>
+            <div>
+              <Label>Interval (hours, 1–168)</Label>
+              <Input
+                type="number"
+                min={1}
+                max={168}
+                className="w-28"
+                value={form.auto_scan_interval_hours ?? "24"}
+                onChange={(e) => setForm({ ...form, auto_scan_interval_hours: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>Sources</Label>
+              <div className="flex flex-col gap-1.5">
+                {(Object.keys(SOURCE_LABELS) as ScanSourceId[]).map((id) => (
+                  <label key={id} className="flex items-center gap-2 text-xs text-ink-dim">
+                    <input
+                      type="checkbox"
+                      className="accent-accent"
+                      checked={scanCfg.sources[id]}
+                      onChange={(e) =>
+                        patchScanCfg({ sources: { ...scanCfg.sources, [id]: e.target.checked } })
+                      }
+                    />
+                    {SOURCE_LABELS[id]}
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-col gap-3">
+            {CAP_FIELDS.map(({ key, label, hint }) => (
+              <div key={key}>
+                <Label>
+                  {label} <span className="font-normal text-ink-faint">— {hint}</span>
+                </Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={SCAN_CONFIG_CEILINGS[key]}
+                  className="w-28"
+                  value={String(scanCfg[key])}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) patchScanCfg({ [key]: n } as Partial<ScanConfig>);
+                  }}
+                />
+              </div>
+            ))}
+            <p className="text-[11px] leading-relaxed text-ink-faint">
+              Caps size scan volume only and are clamped to hard ceilings. Request politeness — per-host
+              throttles, robots.txt, caching — is fixed in code at each source&apos;s documented allowance and
+              cannot be raised here.
+            </p>
+          </div>
+        </div>
       </Card>
 
       <Card>

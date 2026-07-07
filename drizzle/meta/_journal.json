@@ -64,6 +64,13 @@
       "when": 1783404834120,
       "tag": "0008_absent_galactus",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1783408985504,
+      "tag": "0009_glorious_veda",
+      "breakpoints": true
     }
   ]
 }

@@ -33,8 +33,8 @@ const LEGAL_FORM_TOKENS = new Set([
   "aps", "is", "ivs", "ks", "ps", "amba", "smba",
   // France
   "sarl", "sas", "sasu", "sa", "sca", "sci", "scm", "scop", "scp", "snc", "eurl", "eirl", "ei",
-  // DACH + generic
-  "gmbh", "ag", "kg", "ug", "ohg", "ek", "co", "ltd", "inc", "bv", "ab", "oy", "srl", "se", "sarlu",
+  // DACH + generic ("mbh" covers "… Gesellschaft mbH" / "… gesellschaft mbh")
+  "gmbh", "mbh", "ag", "kg", "kgaa", "ug", "ohg", "ek", "co", "ltd", "inc", "bv", "ab", "oy", "srl", "se", "sarlu",
 ]);
 
 export function foldAscii(input: string): string {
@@ -54,6 +54,9 @@ export function normalizeCompanyName(name: string): string {
   const folded = foldAscii(name)
     // "a/s", "k/s", "i/s", "p/s" are one legal-form token, not two words
     .replace(/\b([a-z])\/([a-z])\b/g, "$1$2")
+    // German spelled-out GmbH variants collapse to the same token
+    .replace(/\bgesellschaft mit beschrankter haftung\b/g, "gmbh")
+    .replace(/\bgesellschaft m\.?b\.?h\.?(\s|$)/g, "gmbh$1")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
   const tokens = folded.split(" ").filter(Boolean);

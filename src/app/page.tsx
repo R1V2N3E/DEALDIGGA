@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ArrowRight, Bell, Building2, Crosshair, KanbanSquare } from "lucide-react";
+import { ArrowRight, Bell, Building2, Crosshair, KanbanSquare, Sparkles } from "lucide-react";
 import { getDb } from "@/db";
 import { dashboardData } from "@/db/queries";
+import { scanStatus } from "@/connectors/scheduler";
 import { countryFlag, countryName, formatMoney, timeAgo } from "@/lib/format";
 import { Badge, Card, CardHeader, EmptyState, StatCard } from "@/components/ui";
 import { ScoreBadge } from "@/components/score";
@@ -10,36 +11,152 @@ import { FirstRunSetup } from "@/components/first-run";
 
 export const dynamic = "force-dynamic";
 
+/** "in 23h" / "in 3d" for a future ISO timestamp; "due now" once reached. */
+function inFuture(iso: string): string {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) return "due now";
+  const h = Math.ceil(ms / 3600_000);
+  if (h < 48) return `in ${h}h`;
+  return `in ${Math.ceil(h / 24)}d`;
+}
+
+/** One honest next action for the current state (P1-07 operating rhythm). */
+function nextActionHint(data: ReturnType<typeof dashboardData>, autoScanOn: boolean): { text: string; href: string; label: string } | null {
+  const activeTheses = data.theses.filter((t) => t.active);
+  if (data.companyCount === 0) return null; // FirstRunSetup owns the empty state
+  if (activeTheses.length === 0) {
+    return { text: "No active buy-box — scans have nothing to match against.", href: "/theses", label: "Create a buy-box" };
+  }
+  if (data.newlyRankedCount > 0) {
+    return {
+      text: `${data.newlyRankedCount} compan${data.newlyRankedCount === 1 ? "y" : "ies"} newly ranked since you last cleared alerts.`,
+      href: "/screener?status=ranked",
+      label: "Review ranked targets",
+    };
+  }
+  if (data.enrichQueueCount > 0) {
+    return {
+      text: `${data.enrichQueueCount} companies await enrichment before they can rank${
+        autoScanOn ? " — the next auto-scan works the queue" : " — auto-scan is off, so the queue only moves on manual scans"
+      }.`,
+      href: autoScanOn ? "/screener?status=enrich" : "/settings",
+      label: autoScanOn ? "See the queue" : "Enable auto-scan",
+    };
+  }
+  const zeroRanked = activeTheses.find((t) => (data.rankedByThesis[t.id] ?? 0) === 0);
+  if (zeroRanked) {
+    return {
+      text: `Buy-box "${zeroRanked.name}" has no ranked matches yet — evidence is still below the confidence floor.`,
+      href: `/screener?thesis=${zeroRanked.id}`,
+      label: "Inspect matches",
+    };
+  }
+  return null;
+}
+
 export default function DashboardPage() {
-  const data = dashboardData(getDb());
+  const db = getDb();
+  const data = dashboardData(db);
+  const scan = scanStatus(db);
   const activeTheses = data.theses.filter((t) => t.active);
   const maxCountry = Math.max(1, ...data.byCountry.map((c) => c.n));
+  const hint = nextActionHint(data, scan.autoScan.enabled);
+
+  const statusLine = scan.runningSince
+    ? `Scan running${scan.progress ? ` — ${scan.progress.phase}, ${scan.progress.queueProcessed} enriched this run` : "…"}`
+    : [
+        scan.lastCycle
+          ? `Last scan ${timeAgo(scan.lastCycle.startedAt)} · ${
+              scan.lastCycle.ok ? "done" : `failed — ${scan.lastCycle.error ?? "unknown error"}`
+            }`
+          : data.lastRun
+            ? `Last scan ${timeAgo(data.lastRun.startedAt)} · ${data.lastRun.status}`
+            : "No scans yet — run your first registry scan below.",
+        data.enrichQueueCount > 0 ? `${data.enrichQueueCount} in enrichment queue` : null,
+        scan.autoScan.enabled && scan.nextRunAt
+          ? `next auto-scan ${inFuture(scan.nextRunAt)}`
+          : "auto-scan off",
+      ]
+        .filter(Boolean)
+        .join(" · ");
 
   return (
     <div className="mx-auto max-w-6xl">
       <div className="flex items-end justify-between">
         <div>
           <h1 className="text-xl font-bold tracking-tight">Dashboard</h1>
-          <p className="mt-0.5 text-sm text-ink-dim">
-            {data.lastRun
-              ? `Last scan ${timeAgo(data.lastRun.startedAt)} · ${data.lastRun.status}`
-              : "No scans yet — run your first registry scan below."}
-          </p>
+          <p className="mt-0.5 text-sm text-ink-dim">{statusLine}</p>
         </div>
         {activeTheses[0] ? <ScanButton thesisId={activeTheses[0].id} label={`Scan "${activeTheses[0].name}"`} /> : null}
       </div>
+
+      {hint ? (
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-accent/25 bg-accent/5 px-4 py-2.5">
+          <span className="text-xs font-medium text-ink">Next action</span>
+          <span className="min-w-0 flex-1 text-xs text-ink-dim">{hint.text}</span>
+          <Link href={hint.href} className="flex shrink-0 items-center gap-1 text-xs text-accent hover:underline">
+            {hint.label} <ArrowRight size={12} />
+          </Link>
+        </div>
+      ) : null}
 
       <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
           label="Target universe"
           value={data.companyCount}
-          hint="companies from live registries"
+          hint={
+            data.enrichQueueCount > 0
+              ? `${data.enrichQueueCount} in enrichment queue`
+              : "companies from live registries"
+          }
           accent="green"
         />
         <StatCard label="Active buy-boxes" value={activeTheses.length} hint={`${data.theses.length} total`} accent="sky" />
         <StatCard label="Pipeline deals" value={data.pipelineCount} hint="across all stages" accent="none" />
-        <StatCard label="Unread alerts" value={data.unreadAlerts} hint="watchtower signals" accent="none" />
+        <StatCard
+          label="Unread alerts"
+          value={data.unreadAlerts}
+          hint={data.newlyRankedCount > 0 ? `${data.newlyRankedCount} newly ranked` : "watchtower signals"}
+          accent={data.unreadAlerts > 0 ? "sky" : "none"}
+        />
       </div>
+
+      {data.newlyRankedCount > 0 ? (
+        <Card className="mt-4">
+          <CardHeader
+            title={
+              <span className="flex items-center gap-2">
+                <Sparkles size={15} /> Newly ranked
+              </span>
+            }
+            subtitle={`${data.newlyRankedCount} since you last cleared alerts`}
+            action={
+              <Link href="/alerts" className="flex items-center gap-1 text-xs text-accent hover:underline">
+                Review in watchtower <ArrowRight size={12} />
+              </Link>
+            }
+          />
+          <ul className="divide-y divide-edge">
+            {data.newlyRanked.map((a) => {
+              const inner = (
+                <div className="flex items-start gap-2 px-4 py-2.5">
+                  <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent" />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium">{a.title}</div>
+                    {a.body ? <div className="mt-0.5 truncate text-xs text-ink-faint">{a.body}</div> : null}
+                  </div>
+                  <span className="shrink-0 text-[11px] text-ink-faint">{timeAgo(a.createdAt)}</span>
+                </div>
+              );
+              return (
+                <li key={a.id} className="transition-colors hover:bg-panel2/50">
+                  {a.companyId ? <Link href={`/companies/${a.companyId}`}>{inner}</Link> : inner}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      ) : null}
 
       {data.companyCount === 0 ? (
         <div className="mt-6">

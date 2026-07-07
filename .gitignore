@@ -49,3 +49,6 @@ next-env.d.ts
 *.db
 *.db-wal
 *.db-shm
+
+# local db backups (VACUUM INTO) inherit the db's classification — never commit
+/backups/

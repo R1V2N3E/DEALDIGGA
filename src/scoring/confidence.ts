@@ -12,6 +12,8 @@ const SOURCE_BASE: Record<SourceId, number> = {
   brreg: 0.95,
   "recherche-entreprises": 0.95,
   cvrapi: 0.95,
+  "de-handelsregister": 0.95, // issuing registry (memo: DC base 0.95)
+  openregister: 0.75, // curated aggregator (memo §5: only when the registry lacks the field)
   gleif: 0.9, // official public database
   websignal: 0.45, // single weak web signal (homepage probe)
   "epo-lod": 0.9, // official EPO public database (linked open data)

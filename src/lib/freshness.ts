@@ -65,7 +65,10 @@ export function sourceKind(source: string): FreshnessKind {
     case "recherche-entreprises":
     case "gleif":
     case "cvrapi":
+    case "de-handelsregister":
       return "registry";
+    case "openregister":
+      return "accounts";
     case "websignal":
       return "web";
     case "derived":
@@ -86,6 +89,10 @@ export function sourceLabel(source: string): { short: string; long: string } {
       return { short: "gleif", long: "GLEIF — Global LEI Foundation database" };
     case "cvrapi":
       return { short: "cvrapi", long: "CVR — Danish business registry (via cvrapi.dk)" };
+    case "de-handelsregister":
+      return { short: "handelsregister", long: "Handelsregister — German commercial register (common register portal)" };
+    case "openregister":
+      return { short: "openregister", long: "OpenRegister — German financials from official Bundesanzeiger filings (commercial API)" };
     case "websignal":
       return { short: "webscan", long: "Company website scan — deterministic extraction" };
     case "derived":

@@ -160,35 +160,45 @@ export const brregConnector: Connector = {
   async search(query: ConnectorSearchQuery): Promise<ConnectorSearchResult> {
     const warnings: string[] = [];
     const out = new Map<string, NormalizedCompany>();
-    // One request per NACE code; if none given, fall back to keyword name search.
+    // One paged request series per NACE code; if none given, fall back to
+    // keyword name search. Pagination is documented ((page+1)*size ≤ 10 000,
+    // HTTP 400 beyond; bulk downloads exist for complete datasets) — per-scan
+    // caps keep us far below the window, and politeFetch throttles 1 req/s.
     const naceCodes = query.naceCodes.length > 0 ? query.naceCodes : [undefined];
-    const perRequest = Math.max(5, Math.ceil(query.limit / naceCodes.length));
+    const perCode = Math.max(5, Math.ceil(query.limit / naceCodes.length));
+    const PAGE_SIZE = 200;
 
     for (const code of naceCodes) {
       if (out.size >= query.limit) break;
-      const params: Record<string, string | number | boolean | undefined> = {
-        size: Math.min(perRequest, 60),
-        konkurs: false,
-        underAvvikling: false,
-        organisasjonsform: "AS",
-        fraAntallAnsatte: query.employeesMin,
-        tilAntallAnsatte: query.employeesMax,
-      };
-      if (code) {
-        params.naeringskode = code;
-      } else if (query.keywords[0]) {
-        params.navn = query.keywords[0];
-      }
-      const url = `${BASE}/enheter?${qs(params)}`;
-      const res = await get<BrregSearchResponse>(url);
-      if (res.status !== 200 || !res.data) {
-        warnings.push(`brreg search ${code ?? "keyword"}: HTTP ${res.status}`);
-        continue;
-      }
-      for (const e of res.data._embedded?.enheter ?? []) {
-        if (out.size >= query.limit) break;
-        const c = normalize(e, url);
-        out.set(c.registryKey, c);
+      const pages = Math.ceil(Math.min(perCode, query.limit) / PAGE_SIZE);
+      for (let page = 0; page < pages && out.size < query.limit; page++) {
+        const params: Record<string, string | number | boolean | undefined> = {
+          size: PAGE_SIZE,
+          page,
+          konkurs: false,
+          underAvvikling: false,
+          organisasjonsform: "AS",
+          fraAntallAnsatte: query.employeesMin,
+          tilAntallAnsatte: query.employeesMax,
+        };
+        if (code) {
+          params.naeringskode = code;
+        } else if (query.keywords[0]) {
+          params.navn = query.keywords[0];
+        }
+        const url = `${BASE}/enheter?${qs(params)}`;
+        const res = await get<BrregSearchResponse>(url);
+        if (res.status !== 200 || !res.data) {
+          warnings.push(`brreg search ${code ?? "keyword"} p${page}: HTTP ${res.status}`);
+          break;
+        }
+        const batch = res.data._embedded?.enheter ?? [];
+        for (const e of batch) {
+          if (out.size >= query.limit) break;
+          const c = normalize(e, url);
+          out.set(c.registryKey, c);
+        }
+        if (batch.length < PAGE_SIZE) break; // result set exhausted
       }
     }
     return { companies: [...out.values()], warnings };

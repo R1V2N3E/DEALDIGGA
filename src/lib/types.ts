@@ -9,6 +9,8 @@ export type SourceId =
   | "recherche-entreprises"
   | "gleif"
   | "cvrapi"
+  | "de-handelsregister" // German commercial register via the common register portal, P3-02b
+  | "openregister" // OpenRegister API — German financials aggregator (Bundesanzeiger-derived), P3-02c
   | "websignal"
   | "epo-lod" // EPO Linked Open Data (patent families), P1-06
   | "ademe-rge" // ADEME RGE certified-company directory (FR website discovery), P1-06

@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { getDb, schema } from "@/db";
 import { screenCompanies } from "@/db/screener";
+import { listSavedViews } from "@/db/saved-views";
 import { parseScreenerParams } from "@/lib/screener-params";
 import { Screener, type ThesisOption } from "./_components/screener";
 
@@ -33,10 +34,13 @@ export default async function ScreenerPage({
     .select({ id: schema.theses.id, name: schema.theses.name })
     .from(schema.theses)
     .all();
+  // All scopes at once: the toolbar filters per thesis client-side and the
+  // thesis switcher needs other scopes' defaults without a refetch.
+  const views = listSavedViews(db);
 
   return (
     <Suspense fallback={null}>
-      <Screener initialState={state} initialData={data} theses={theses} />
+      <Screener initialState={state} initialData={data} theses={theses} initialViews={views} />
     </Suspense>
   );
 }

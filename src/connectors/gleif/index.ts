@@ -140,28 +140,39 @@ export const gleifConnector: Connector = {
     const warnings: string[] = [];
     const out = new Map<string, NormalizedCompany>();
     const keywords = query.keywords.length > 0 ? query.keywords : [""];
-    const perRequest = Math.min(50, Math.max(10, Math.ceil(query.limit / (query.countries.length * Math.max(1, keywords.length)))));
+    // Documented page[size] maximum is 200; deeper sets via page[number].
+    // The API documents 60 req/min — the politeFetch 1 req/s default fits.
+    const perRequest = Math.min(
+      200,
+      Math.max(10, Math.ceil(query.limit / (query.countries.length * Math.max(1, keywords.length)))),
+    );
+    const maxPages = Math.max(1, Math.ceil(query.limit / (query.countries.length * perRequest)));
 
     for (const country of query.countries) {
       for (const kw of keywords.slice(0, 3)) {
+        for (let page = 1; page <= maxPages && out.size < query.limit; page++) {
+          const params: Record<string, string | number | undefined> = {
+            "filter[entity.legalAddress.country]": country,
+            "filter[entity.status]": "ACTIVE",
+            "page[size]": perRequest,
+            "page[number]": page,
+          };
+          if (kw) params["filter[fulltext]"] = kw;
+          const url = `${BASE}/lei-records?${qs(params)}`;
+          const res = await get<GleifResponse>(url);
+          if (res.status !== 200 || !res.data) {
+            warnings.push(`gleif ${country}/${kw || "*"} p${page}: HTTP ${res.status}`);
+            break;
+          }
+          const batch = res.data.data ?? [];
+          for (const rec of batch) {
+            if (out.size >= query.limit) break;
+            const c = normalize(rec, url);
+            if (c) out.set(c.registryKey, c);
+          }
+          if (batch.length < perRequest) break; // result set exhausted
+        }
         if (out.size >= query.limit) break;
-        const params: Record<string, string | number | undefined> = {
-          "filter[entity.legalAddress.country]": country,
-          "filter[entity.status]": "ACTIVE",
-          "page[size]": perRequest,
-        };
-        if (kw) params["filter[fulltext]"] = kw;
-        const url = `${BASE}/lei-records?${qs(params)}`;
-        const res = await get<GleifResponse>(url);
-        if (res.status !== 200 || !res.data) {
-          warnings.push(`gleif ${country}/${kw || "*"}: HTTP ${res.status}`);
-          continue;
-        }
-        for (const rec of res.data.data ?? []) {
-          if (out.size >= query.limit) break;
-          const c = normalize(rec, url);
-          if (c) out.set(c.registryKey, c);
-        }
       }
     }
     return { companies: [...out.values()], warnings };

@@ -211,6 +211,8 @@ export type Density = "default" | "compact";
 
 export interface ScreenerState {
   thesis?: number;
+  /** Active saved-view id (S7) — set when the URL state was applied from a view. */
+  view?: number;
   q: string;
   countries: string[];
   /** NACE 2-digit division prefixes. */
@@ -288,8 +290,10 @@ export function parseScreenerParams(sp: URLSearchParams): ScreenerState {
   const colsRaw = sp.get("cols");
   const setColumnIds = COLUMN_SETS[set].columns.map((c) => c.id);
   const cols = colsRaw === null ? undefined : csv(colsRaw).filter((c) => setColumnIds.includes(c));
+  const viewRaw = sp.get("view");
   return {
     thesis,
+    view: viewRaw && /^\d+$/.test(viewRaw) ? Number(viewRaw) : undefined,
     q: sp.get("q") ?? "",
     countries: csv(sp.get("country")).map((c) => c.toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)),
     sectors: csv(sp.get("sector")).filter((s) => /^\d{2}$/.test(s) || s === "unknown"),
@@ -315,6 +319,7 @@ export function parseScreenerParams(sp: URLSearchParams): ScreenerState {
 export function serializeScreenerParams(state: ScreenerState): URLSearchParams {
   const sp = new URLSearchParams();
   if (state.thesis !== undefined) sp.set("thesis", String(state.thesis));
+  if (state.view !== undefined) sp.set("view", String(state.view));
   if (state.q) sp.set("q", state.q);
   if (state.countries.length) sp.set("country", state.countries.join(","));
   if (state.sectors.length) sp.set("sector", state.sectors.join(","));
@@ -342,6 +347,7 @@ export function screenerQueryKey(state: ScreenerState): string {
   sp.delete("set");
   sp.delete("cols");
   sp.delete("density");
+  sp.delete("view");
   sp.sort();
   return sp.toString();
 }
@@ -361,6 +367,133 @@ export function activeFilterCount(state: ScreenerState): number {
     state.empBands.length +
     state.flags.length
   );
+}
+
+// ------------------------------------------------------- saved views (S7)
+
+/**
+ * Params that never belong inside a stored saved-view state: the thesis
+ * scope lives on the saved_views row and `view` is the row's own id.
+ */
+export const SAVED_VIEW_META_KEYS = ["thesis", "thesisId", "view"] as const;
+
+/** The state string a saved view stores: full S6 state minus meta params. */
+export function savedViewPayload(state: ScreenerState): string {
+  const sp = serializeScreenerParams({ ...state, thesis: undefined, view: undefined });
+  return sp.toString();
+}
+
+/**
+ * Storage form of a client-submitted state string: meta params stripped,
+ * unknown params preserved verbatim (S6 forward-compat — a future version's
+ * params must survive a save round-trip through this version).
+ */
+export function stripSavedViewMetaParams(stateString: string): string {
+  const sp = new URLSearchParams(stateString);
+  for (const key of SAVED_VIEW_META_KEYS) sp.delete(key);
+  return sp.toString();
+}
+
+/**
+ * Canonical comparison key for view-vs-URL equality (dirty indicator):
+ * parse then re-serialize, so param order, defaults and params unknown to
+ * this version never register as divergence.
+ */
+export function normalizeSavedViewState(stateString: string): string {
+  return savedViewPayload(parseScreenerParams(new URLSearchParams(stateString)));
+}
+
+/** Wire shape of a saved view (API responses, toolbar, palette). */
+export interface SavedViewDto {
+  id: number;
+  /** null = the thesis-less "Best score (any buy-box)" screener context. */
+  thesisId: number | null;
+  /** Joined for display; null for the thesis-less scope. */
+  thesisName: string | null;
+  name: string;
+  /** Stored serialized screener state (meta params stripped). */
+  state: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Views belonging to a thesis scope (client-side filter of a full list). */
+export function viewsForScope(views: SavedViewDto[], thesisId: number | undefined): SavedViewDto[] {
+  return views.filter((v) => (v.thesisId ?? undefined) === thesisId);
+}
+
+/**
+ * The URL that applies a saved view: its stored state plus the row's thesis
+ * scope and the view marker — the URL stays the single source of truth (S6).
+ */
+export function savedViewHref(view: SavedViewDto): string {
+  const sp = new URLSearchParams(view.state);
+  if (view.thesisId !== null) sp.set("thesis", String(view.thesisId));
+  sp.set("view", String(view.id));
+  return `/screener?${sp.toString()}`;
+}
+
+/**
+ * Strict boundary validation for a saved-view state string (API layer).
+ * The inverse posture of parseScreenerParams: parse *tolerates* malformed
+ * values by dropping them; a saved view storing values the parser would
+ * drop would silently not reproduce what the user saved — so every KNOWN
+ * key must carry a fully parseable value. Unknown keys stay tolerated
+ * (forward compat). Returns one message per offending key; empty = valid.
+ */
+export function screenerParamIssues(sp: URLSearchParams): string[] {
+  const issues: string[] = [];
+  const bad = (key: string, why: string) => issues.push(`${key}: ${why}`);
+
+  const eachCsv = (key: string, ok: (v: string) => boolean, why: string) => {
+    const raw = sp.get(key);
+    if (raw === null) return;
+    for (const v of csv(raw)) if (!ok(v)) bad(key, `"${v}" ${why}`);
+  };
+  const intKey = (key: string) => {
+    const raw = sp.get(key);
+    if (raw !== null && !/^\d+$/.test(raw)) bad(key, `"${raw}" is not an id`);
+  };
+  const numKey = (key: string) => {
+    const raw = sp.get(key);
+    if (raw !== null && (raw.trim() === "" || !Number.isFinite(Number(raw))))
+      bad(key, `"${raw}" is not a number`);
+  };
+  const enumKey = (key: string, allowed: readonly string[]) => {
+    const raw = sp.get(key);
+    if (raw !== null && !allowed.includes(raw)) bad(key, `"${raw}" is not one of ${allowed.join("/")}`);
+  };
+
+  intKey("thesis");
+  intKey("thesisId");
+  intKey("view");
+  eachCsv("country", (v) => /^[A-Z]{2}$/.test(v.toUpperCase()), "is not an ISO country code");
+  eachCsv("sector", (v) => /^\d{2}$/.test(v) || v === "unknown", "is not a NACE division");
+  eachCsv("status", (v) => SCREENER_STATUSES.some((s) => s.id === v), "is not a screener status");
+  eachCsv("tier", (v) => (TIERS as string[]).includes(v.toUpperCase()), "is not a tier");
+  numKey("smin");
+  numKey("smax");
+  numKey("minScore");
+  numKey("dcmin");
+  numKey("dcmax");
+  eachCsv("profit", (v) => PROFIT_BANDS.some((b) => b.id === v), "is not a profit band");
+  eachCsv("age", (v) => OWNER_AGE_BANDS.some((b) => b.id === v), "is not an owner-age band");
+  eachCsv("emp", (v) => EMPLOYEE_BANDS.some((b) => b.id === v), "is not an employee band");
+  enumKey("sort", ALL_SORT_IDS);
+  enumKey("dir", ["asc", "desc"]);
+  enumKey("set", COLUMN_SET_IDS);
+  enumKey("density", ["default", "compact"]);
+  const colsRaw = sp.get("cols");
+  if (colsRaw !== null) {
+    const set = oneOf(sp.get("set"), COLUMN_SET_IDS) ?? DEFAULT_STATE.set;
+    const setColumnIds = COLUMN_SETS[set].columns.map((c) => c.id);
+    for (const v of csv(colsRaw)) {
+      if (!setColumnIds.includes(v)) bad("cols", `"${v}" is not a column of the ${set} set`);
+    }
+  }
+  // q and flag: free-form by design (flag ids evolve with the scoring engine).
+  return issues;
 }
 
 // ------------------------------------------------------- API row contract

@@ -328,6 +328,37 @@ export function dashboardData(db: DB) {
 
   const { items: topTargets } = listCompanies(db, { limit: 6, sort: "dealScore" });
 
+  // Operating-rhythm data (P1-07): what changed since the operator last
+  // cleared alerts, what awaits enrichment, and per-thesis ranked coverage.
+  const newlyRanked = db
+    .select()
+    .from(schema.alerts)
+    .where(and(eq(schema.alerts.read, false), eq(schema.alerts.type, "new_match")))
+    .orderBy(desc(schema.alerts.createdAt))
+    .limit(5)
+    .all();
+  const newlyRankedCount =
+    db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.alerts)
+      .where(and(eq(schema.alerts.read, false), eq(schema.alerts.type, "new_match")))
+      .get()?.n ?? 0;
+  const enrichQueueCount =
+    db
+      .select({ n: sql<number>`count(distinct ${schema.scores.companyId})` })
+      .from(schema.scores)
+      .where(eq(schema.scores.status, "enrich"))
+      .get()?.n ?? 0;
+  const rankedByThesis = Object.fromEntries(
+    db
+      .select({ thesisId: schema.scores.thesisId, n: sql<number>`count(*)` })
+      .from(schema.scores)
+      .where(eq(schema.scores.status, "ranked"))
+      .groupBy(schema.scores.thesisId)
+      .all()
+      .map((r) => [r.thesisId, r.n]),
+  ) as Record<number, number>;
+
   return {
     companyCount,
     byCountry,
@@ -338,5 +369,9 @@ export function dashboardData(db: DB) {
     unreadAlerts,
     lastRun,
     topTargets: topTargets.filter((t) => t.score?.dealScore != null),
+    newlyRanked,
+    newlyRankedCount,
+    enrichQueueCount,
+    rankedByThesis,
   };
 }

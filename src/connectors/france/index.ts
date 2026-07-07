@@ -294,11 +294,15 @@ export const franceConnector: Connector = {
 
     const nafCodes = query.naceCodes.flatMap(expandNafPrefix);
     const tranches = tranchesForRange(query.employeesMin, query.employeesMax);
+    // Documented page-size ceiling is 25 (per_page); deeper result sets are
+    // reached via the page parameter. The API documents 7 req/s — politeFetch
+    // runs ≤ ~3/s, so a multi-page series stays well inside the allowance.
+    const PER_PAGE = 25;
     // Unknown headcount ("NN") would be excluded by the tranche filter; that
     // is intentional: for screening we prefer companies with known size.
     const baseParams: Record<string, string | number | boolean | undefined> = {
       etat_administratif: "A",
-      per_page: Math.min(query.limit, 25),
+      per_page: PER_PAGE,
       minimal: true,
       include: "siege,dirigeants,finances",
     };
@@ -318,18 +322,22 @@ export const franceConnector: Connector = {
     }
     if (requests.length === 0) return { companies: [], warnings };
 
+    const maxPages = Math.max(1, Math.ceil(query.limit / PER_PAGE));
     for (const params of requests) {
-      if (out.size >= query.limit) break;
-      const url = `${SEARCH_BASE}?${qs(params)}`;
-      const res = await get<FrSearchResponse>(url);
-      if (res.status !== 200 || !res.data) {
-        warnings.push(`recherche-entreprises: HTTP ${res.status}`);
-        continue;
-      }
-      for (const r of res.data.results ?? []) {
-        if (out.size >= query.limit) break;
-        const c = normalize(r, url);
-        out.set(c.registryKey, c);
+      for (let page = 1; page <= maxPages && out.size < query.limit; page++) {
+        const url = `${SEARCH_BASE}?${qs({ ...params, page })}`;
+        const res = await get<FrSearchResponse>(url);
+        if (res.status !== 200 || !res.data) {
+          warnings.push(`recherche-entreprises p${page}: HTTP ${res.status}`);
+          break;
+        }
+        const results = res.data.results ?? [];
+        for (const r of results) {
+          if (out.size >= query.limit) break;
+          const c = normalize(r, url);
+          out.set(c.registryKey, c);
+        }
+        if (results.length < PER_PAGE) break; // result set exhausted
       }
     }
     return { companies: [...out.values()], warnings };
